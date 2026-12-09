@@ -61,5 +61,5 @@ func check_final_menu()->void:
  s.update(2.3);m.drain_events();await process_frame;await process_frame
  assert("Rally más largo: 11 golpes" in label_texts(host.menus))
  assert(host.menus.visible)
- print("PASS displayed MEJOR/popup/final maximum=11, legacy_sim_max=10, actual over signal/main callback")
+ print("PASS displayed MEJOR RALLY/popup/final maximum=11, legacy_sim_max=10, actual over signal/main callback")
  host.queue_free();await process_frame

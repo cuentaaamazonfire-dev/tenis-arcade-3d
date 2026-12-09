@@ -7,7 +7,9 @@ var server_dots: = []
 var name_labels: = []
 var banner: Label
 var banner_sub: Label
+var banner_panel: PanelContainer
 var hint: Label
+var hint_panel: PanelContainer
 var popup_pool: = []
 var big_popup: Label
 var side_popup: Label
@@ -173,6 +175,21 @@ func _ready() -> void :
 	name_labels[1].add_theme_color_override("font_color", Color("#7fc4e8"))
 
 
+	# Franja semitransparente detrás del banner: sin ella el texto blanco se
+	# montaba sobre los carteles 3D del fondo ("COURT CLUB"). Va antes que
+	# el banner para quedar por debajo en z, y sigue su modulate.
+	banner_panel = PanelContainer.new()
+	banner_panel.position = Vector2(0, 48)
+	banner_panel.size = Vector2(1280, 112)
+	banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color(0.10, 0.13, 0.07, 0.82)
+	bsb.set_corner_radius_all(0)
+	bsb.set_content_margin_all(0)
+	banner_panel.add_theme_stylebox_override("panel", bsb)
+	banner_panel.modulate.a = 0.0
+	add_child(banner_panel)
+
 	banner = Label.new()
 	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner.position = Vector2(0, 56)
@@ -194,18 +211,26 @@ func _ready() -> void :
 	add_child(banner_sub)
 
 
+	# El aviso va en un PanelContainer real: el StyleBoxFlat que antes se
+	# aplicaba al Label nunca se dibujaba (los Label no dibujan el
+	# stylebox "normal"), así que el texto quedaba sin fondo sobre la pista.
+	hint_panel = PanelContainer.new()
+	hint_panel.position = Vector2(0, 14)
+	hint_panel.size = Vector2(1280, 34)
+	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color(0.02, 0.03, 0.06, 0.92)
+	hsb.set_corner_radius_all(0)
+	hint_panel.add_theme_stylebox_override("panel", hsb)
+	add_child(hint_panel)
 	hint = Label.new()
-	var hint_bg := StyleBoxFlat.new()
-	hint_bg.bg_color = Color(0.02, 0.03, 0.06, 0.92)
-	hint.add_theme_stylebox_override("normal", hint_bg)
+	hint.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.position = Vector2(0, 14)
-	hint.size = Vector2(1280, 34)
 	hint.add_theme_font_size_override("font_size", 16)
 	hint.add_theme_color_override("font_color", Color.WHITE)
 	hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 	hint.add_theme_constant_override("outline_size", 5)
-	add_child(hint)
+	hint_panel.add_child(hint)
 
 
 	big_popup = Label.new()
@@ -462,6 +487,8 @@ func show_banner(txt: String, sub: String, color: Color, big: = false) -> void :
 	banner_sub.text = sub
 	banner.modulate.a = 1.0
 	banner_sub.modulate.a = 1.0
+	if banner_panel != null:
+		banner_panel.modulate.a = 1.0
 
 func hide_popups() -> void :
 	for p in popup_pool:
@@ -471,17 +498,24 @@ func hide_popups() -> void :
 func hide_banner() -> void :
 	banner.modulate.a = 0.0
 	banner_sub.modulate.a = 0.0
+	if banner_panel != null:
+		banner_panel.modulate.a = 0.0
 
 func set_hint(t: String) -> void :
+	if hint == null:
+		return
 	hint.text = t
 	hint.visible = t != ""
+	if hint_panel != null:
+		hint_panel.visible = t != ""
 
 func use_touch_layout() -> void:
 	# Leave the thumb zones free; the desktop score stays bottom-left.
 	score_panel.position = Vector2(22, 112)
 	rs_panel.position = Vector2(1000, 145)
-	hint.position = Vector2(205, 15)
-	hint.size.x = 840
+	if hint_panel != null:
+		hint_panel.position = Vector2(205, 15)
+		hint_panel.size = Vector2(840, 34)
 	hint.add_theme_font_size_override("font_size", 20)
 
 func show_timing(txt: String, col: Color = Color("#ffce98"), dur: float = 0.85) -> void:
@@ -598,8 +632,7 @@ func hide_speed() -> void :
 func hide_play_feedback() -> void :
 	hide_popups()
 	serve_meter_hide()
-	if hint != null:
-		hint.visible = false
+	set_hint("")
 	if callout != null:
 		callout.visible = false
 		callout_t = 0.0

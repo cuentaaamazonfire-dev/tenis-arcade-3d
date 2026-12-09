@@ -19,6 +19,15 @@ const NZ: = L / 2.0
 # faltaba para que la optimización del público tuviera efecto en el juego.
 static func crowd_density_for_quality(q: int) -> float:
 	return [0.5, 0.75, 1.0][clampi(q, 0, 2)]
+
+# En Baja y Media los cuerpos del público van a ~100 ms en vez de ~15 Hz.
+static func crowd_low_power_for_quality(q: int) -> bool:
+	return clampi(q, 0, 2) <= 1
+
+# MSAA 2x solo en Alta; en Baja/Media se desactiva al entrar al partido
+# porque es coste por píxel en toda la escena.
+static func msaa_for_quality(q: int) -> int:
+	return Viewport.MSAA_DISABLED if clampi(q, 0, 2) < 2 else Viewport.MSAA_2X
 var sim: TennisSim
 var court: Node3D
 var crowd: CrowdFX
@@ -318,6 +327,7 @@ var _far_dressing: Array = []
 var _fd_hidden: = false
 var _sweep_t: = 0.0
 var _tut_n: = 0
+var _skip_hint_n: = 0
 var _idle_ball_t: = 0.0
 var _tut_seen: = false
 var _prev_sim_state: = ""
@@ -379,8 +389,9 @@ func _ready() -> void :
 	crowd.night = night_mode
 	add_child(crowd)
 	crowd.build(crowd_density_for_quality(quality))
-	# En Baja, los cuerpos del público van a ~100 ms en vez de ~15 Hz.
-	crowd.low_power = quality == 0
+	# En Baja y Media, los cuerpos del público van a ~100 ms en vez de ~15 Hz.
+	crowd.low_power = crowd_low_power_for_quality(quality)
+	get_viewport().msaa_3d = msaa_for_quality(quality)
 	# Zocalo del fondo y primeras filas de la grada lejana (z 29.35-30.6). En la mitad
 	# lejana con camara de pista se ocultan: el plano cercano las rebanaba en arcos curvos
 	# visibles y la camara no llega a verlas. Muro y tablones (z <= 29.37) quedan visibles.
@@ -890,6 +901,8 @@ func _open_pause() -> void:
 	hud.hide_popups()
 	_hint_hidden = hud.hint.visible
 	hud.hint.visible = false
+	if hud.hint_panel != null:
+		hud.hint_panel.visible = false
 	hud.serve_meter_hide()
 
 func _resume_pause() -> void:
@@ -902,6 +915,8 @@ func _resume_pause() -> void:
 		touch_ctl.set_process_input(true)
 	if _hint_hidden:
 		hud.hint.visible = true
+		if hud.hint_panel != null:
+			hud.hint_panel.visible = true
 		_hint_hidden = false
 
 func _request_menu() -> void:
@@ -1324,9 +1339,9 @@ func _physics_process(dt: float) -> void :
 		if _closeup_ok:
 			var side: float = 0.9 if wp.x >= 0.0 else -0.9
 			var front: float = 1.0 if wp.near else -1.0
-			goal_pos = Vector3(clampf(wp.x + side, -5.0, 5.0), 2.0, wp.z + front * 4.0)
-			goal_look = Vector3(wp.x, 1.15, wp.z)
-			goal_fov = 40.0
+			goal_pos = Vector3(clampf(wp.x + side, -5.0, 5.0), 2.3, wp.z + front * 4.0)
+			goal_look = Vector3(wp.x, 1.05, wp.z)
+			goal_fov = 44.0
 			if Vector2(goal_pos.x - other.x, goal_pos.z - other.z).length() < 2.2:
 				goal_pos.x = clampf(wp.x - side, -5.0, 5.0)
 		else:
@@ -1348,8 +1363,8 @@ func _physics_process(dt: float) -> void :
 				if Vector2(c.x - other.x, c.z - other.z).length() > 2.6:
 					goal_pos = c
 					break
-			goal_fov = 40.0
-			goal_look = Vector3(wp.x, 1.15, wp.z)
+			goal_fov = 44.0
+			goal_look = Vector3(wp.x, 1.05, wp.z)
 	else:
 
 
@@ -1405,7 +1420,14 @@ func _physics_process(dt: float) -> void :
 			m.visible = not fd_hide
 	cam.look_at(cam_look)
 	if fill_light != null:
-		var fgoal: float = (0.95 if closeup else 0.0) if night_mode else 0.0
+		# Relleno cálido pegado a la cámara: de noche solo en primer plano,
+		# de día también en primer plano (a 0.35) y en repetición (a 0.4),
+		# para que la cara y la grada no queden en silueta.
+		var fgoal: float = 0.0
+		if closeup:
+			fgoal = 0.95 if night_mode else 0.35
+		elif replaying:
+			fgoal = 0.4
 		fill_light.light_energy = lerpf(fill_light.light_energy, fgoal, minf(1.0, dt * 4.0))
 		fill_light.visible = fill_light.light_energy > 0.01
 		fill_light.global_transform = Transform3D(cam.global_transform.basis, cam.global_position)
@@ -1433,7 +1455,8 @@ func _physics_process(dt: float) -> void :
 		hint_t -= dt
 		if hint_t <= 0.0:
 			hud.set_hint("")
-	elif not demo and sim.state == "point" and not sim.match_over and sim.state_t > 0.35:
+	elif not demo and sim.state == "point" and not sim.match_over and sim.state_t > 0.35 and _skip_hint_n < 3:
+		_skip_hint_n += 1
 		hud.set_hint("GOLPE: siguiente punto" if touch_ui else "ESPACIO / A: saltar espera")
 	elif not demo and _tut_n < 2 and sim.state == "serve" and sim.M.server == 0 and sim.serve_stage != "hit":
 		_tut_seen = true
@@ -1446,7 +1469,7 @@ func _physics_process(dt: float) -> void :
 			_tut_seen = false
 			_tut_n += 1
 
-		if hud.hint.text.ends_with("siguiente punto") or hud.hint.text.begins_with("SAQUE:") or hud.hint.text.begins_with("Otro toque") or hud.hint.text.begins_with("A / ESPACIO") or hud.hint.text.begins_with("GOLPE"):
+		if hud.hint.text.ends_with("siguiente punto") or hud.hint.text.begins_with("SAQUE:") or hud.hint.text.begins_with("Otro toque") or hud.hint.text.begins_with("A / ESPACIO") or hud.hint.text.begins_with("ESPACIO") or hud.hint.text.begins_with("GOLPE"):
 			hud.set_hint("")
 
 
@@ -1517,11 +1540,11 @@ func _start_replay() -> void :
 		w = 0
 	var behind: = -1.0 if sim.pl[w].near else 1.0
 	replay_side = behind
-	replay_anchor = Vector3(4.2, 4.2, -5.0 if behind < 0.0 else L + 4.7)
+	replay_anchor = Vector3(4.2, 5.0, -5.0 if behind < 0.0 else L + 4.7)
 	# Asentamiento solo lateral/vertical: un desplazamiento en z hacia el fondo
 	# meteria el inicio del trayecto dentro de la grada (filas z 29.4+).
 	cam.position = replay_anchor + Vector3(1.4, 1.3, 0.0)
-	cam.fov = 42.0
+	cam.fov = 38.0
 	cam.near = 0.05
 	cam.look_at(Vector3(rec[0].b.x * 0.6, 0.8, rec[0].b.z))
 
@@ -1731,7 +1754,7 @@ func _update_rally_label(dt: float) -> void :
 		rally_label.modulate.a = 1.0
 	elif rally_change_t > 0.0:
 		rally_change_t = maxf(0.0, rally_change_t - dt)
-		hud.set_rally_line(true, "MEJOR:", "%02d" % rally_best)
+		hud.set_rally_line(true, "MEJOR RALLY:", "%02d" % rally_best)
 		rally_label.modulate.a = minf(1.0, rally_change_t * 1.7)
 	else:
 		rally_shown = 0

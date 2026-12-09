@@ -439,7 +439,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	var stand_dark: = _mat(Color("#070c17"))
 	var crowd_mat: = StandardMaterial3D.new()
 	crowd_mat.albedo_texture = TexGen.tier_texture()
-	crowd_mat.albedo_color = Color(0.40, 0.42, 0.48) if tod == 1 else Color(0.6, 0.61, 0.66)
+	crowd_mat.albedo_color = Color(0.52, 0.54, 0.60) if tod == 1 else Color(0.6, 0.61, 0.66)
 	crowd_mat.uv1_scale = Vector3(1, 1, 1)
 	crowd_mat.roughness = 1.0
 	crowd_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -678,7 +678,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		# dejaba todo plano y con aspecto de plástico.
 		e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		e.ambient_light_color = Color("#34456a")
-		e.ambient_light_energy = 0.90
+		e.ambient_light_energy = 0.68
 	else:
 		e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 		e.ambient_light_energy = (0.72 if surface == "clay" else 0.42) if tod == 0 else 0.95
@@ -709,7 +709,9 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		e.adjustment_contrast = 1.05
 		e.adjustment_saturation = 1.04
 	# Oclusión ambiental: pies, red y objetos dejan de parecer flotando.
-	e.ssao_enabled = q >= 1
+	# En Media ya no compensa: es un pase a pantalla completa y la escena
+	# queda asentada por las sombras falsas. Solo Alta lo mantiene.
+	e.ssao_enabled = q >= 2
 	e.ssao_radius = 1.15
 	e.ssao_intensity = (1.4 if tod == 1 else 1.1)
 	e.ssao_power = 1.45
@@ -729,7 +731,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	sun.light_angular_distance = 1.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.directional_shadow_blend_splits = true
-	sun.directional_shadow_max_distance = 60.0
+	sun.directional_shadow_max_distance = 60.0 if q >= 2 else 30.0
 	sun.shadow_bias = 0.03
 	sun.shadow_normal_bias = 1.4
 	root.add_child(sun)
@@ -747,9 +749,9 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 				spot.spot_range = 52.0
 				spot.spot_angle = 62.0
 				spot.spot_attenuation = 0.85
-				spot.light_energy = 2.3
+				spot.light_energy = 2.6
 				spot.light_color = Color("#fff6e4")
-				spot.shadow_enabled = q >= 1
+				spot.shadow_enabled = q >= 2
 				spot.shadow_bias = 0.02
 				spot.shadow_normal_bias = 0.9
 				spot.shadow_blur = 0.7

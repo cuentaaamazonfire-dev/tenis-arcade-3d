@@ -79,8 +79,8 @@ func setup(cfg: Dictionary) -> void :
 	crowd = CrowdFX.new()
 	add_child(crowd)
 	crowd.build(MatchView.crowd_density_for_quality(q))
-	# En Baja, los cuerpos del público van a ~100 ms en vez de ~15 Hz.
-	crowd.low_power = q == 0
+	# En Baja y Media, los cuerpos del público van a ~100 ms en vez de ~15 Hz.
+	crowd.low_power = MatchView.crowd_low_power_for_quality(q)
 	sfx = SoundKit.new()
 	add_child(sfx)
 	fig = PlayerFig.new(cfg.get("look", 0), true)

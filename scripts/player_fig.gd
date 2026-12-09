@@ -428,7 +428,7 @@ func _enhance_face() -> void:
 		if pt.k == "sclera":
 			m.emission_enabled = true
 			m.emission = Color("#d9d4cc")
-			m.emission_energy_multiplier = 0.45
+			m.emission_energy_multiplier = 0.70
 		if pt.k == "glint":
 			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.resource_name = "face_extra_" + pt.k

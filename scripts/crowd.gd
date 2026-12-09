@@ -42,13 +42,15 @@ var night: = false
 #   cada ~66 ms (15 Hz).
 # - body_updated_this_tick: true solo en los ticks en que se reescriben
 #   cuerpo/piernas. Los tests deben comprobar la transformada del cuerpo
-#   solo cuando es true; la cabeza se actualiza en cada tick.
+#   solo cuando es true; la cabeza se actualiza en mitades alternas por
+#   tick (~15 Hz efectivo, 30 Hz en ovación, cuando se nota el gesto).
 var density: float = 1.0
 var low_power: bool = false
 var body_updated_this_tick: bool = false
 var _body_acc: float = 0.0
 var _person_counter: int = 0
 var _bodies_frozen_written: bool = false
+var _head_half: int = 0
 
 const SHIRTS: = ["#e2413a", "#f2c230", "#2f7fe0", "#3fb05c", "#f2f2f0", "#e06a2f", "#b45ad9", "#2fc4c4", "#ff8fb1", "#1f4fa8", "#d9d04a", "#e8e8e8", "#d93f7f", "#35b8e0", "#f07a3c", "#7fd14a"]
 
@@ -275,16 +277,19 @@ func _add_person(p0: Vector3, rot: Basis, r: int, c: int, org: Vector3, rng: Ran
 	var brng: = RandomNumberGenerator.new()
 	brng.seed = 991 + blk * 37 + int(org.x * 3.0) + int(org.z)
 	var block_col: = Color(MUTED[brng.randi_range(0, MUTED.size() - 1)])
-	if brng.randf() < 0.9:
+	if brng.randf() < 0.6:
 		block_col = Color(SHIRTS[brng.randi_range(0, SHIRTS.size() - 1)])
 	var prng: = RandomNumberGenerator.new()
 	prng.seed = 5003 + blk * 131 + c * 17 + r * 7 + (97 if extra else 0)
 	var col: = block_col
-	if prng.randf() < 0.18:
+	if prng.randf() < 0.35:
 		col = Color(SHIRTS[prng.randi_range(0, SHIRTS.size() - 1)])
 	elif prng.randf() < 0.08:
 		col = Color(MUTED[prng.randi_range(0, MUTED.size() - 1)])
 	col = col.lerp(Color(0.24, 0.22, 0.21), prng.randf_range(0.36, 0.56))
+	# Profundidad por fila: las filas traseras (r hasta 11) se oscurecen
+	# hasta un 35 %, para que la grada no sea un mosaico plano de un solo tono.
+	col *= lerpf(1.0, 0.65, clampf(float(r) / 11.0, 0.0, 1.0))
 	var skin: Color = Color(SKINS[prng.randi_range(0, SKINS.size() - 1)])
 	var pants: Color = Color(PANTS[prng.randi_range(0, PANTS.size() - 1)]).lerp(Color(0.18, 0.18, 0.22), prng.randf_range(0.0, 0.2))
 	if night:
@@ -387,6 +392,10 @@ func update(dt: float, rally_exc: float) -> void :
 		return
 	dt = vis_acc
 	vis_acc = 0.0
+	# Mitad del público por tick: las cabezas se reparten en dos mitades
+	# alternas (~15 Hz efectivo en vez de 30 Hz). En ovación van todas,
+	# porque ahí el gesto es lo que se nota.
+	_head_half = 1 - _head_half
 	exc = lerpf(exc, rally_exc, clampf(dt * 4.0, 0.0, 1.0))
 	if ova_t > 0.0:
 		ova_t -= dt
@@ -394,10 +403,11 @@ func update(dt: float, rally_exc: float) -> void :
 		sil_t -= dt
 	var ova: = force_ovation or ova_t > 0.0
 	var frozen: = sil_t > 0.0 and not ova
-	# Cadencia de cuerpos: la cabeza sigue a la pelota en cada tick visual
-	# (~30 Hz) porque es lo que se nota al seguir la bola, pero cuerpo y
-	# piernas se reescriben a ~15 Hz (cada ~100 ms en modo bajo). En ovación
-	# el salto es el gesto visible, así que ahí el cuerpo va a cada tick.
+	# Cadencia de cuerpos: la cabeza sigue a la pelota en mitades alternas
+	# por tick (~15 Hz efectivo, 30 Hz en ovación) porque es lo que se nota
+	# al seguir la bola, pero cuerpo y piernas se reescriben a ~15 Hz
+	# (cada ~100 ms en modo bajo). En ovación el salto es el gesto visible,
+	# así que ahí el cuerpo va a cada tick.
 	# En silencio (frozen) el cuerpo es constante (y = -0.05, sentado), así
 	# que se escribe una sola vez y luego se congela.
 	_body_acc += dt
@@ -456,19 +466,21 @@ func update(dt: float, rally_exc: float) -> void :
 			bodies.set_instance_transform(i, t)
 			legs.set_instance_transform(i, Transform3D(leg_basis[i], p + Vector3(0, y + 0.16, 0)))
 
-		var ty: float = atan2(p.x - ball_pos.x, p.z - ball_pos.z) + PI
-		head_yaw[i] = lerp_angle(head_yaw[i], ty, minf(1.0, dt * 4.5))
-		var sy: = 1.0
-		var bt: float = fmod(time * 0.31 * jitters[i] + phases[i] * 3.0, 6.5)
-		if bt < 0.1:
-			sy = 0.35
-		var head_base: = y + 0.42 + 0.34 * builds[i].y
-		if ova and stand_up[i]:
-			head_base += 0.16
-		var t: = Transform3D(Basis(Vector3.UP, head_yaw[i]).scaled(Vector3(1.05, sy * 1.05, 1.05)), p + Vector3(0, head_base, 0))
-		heads.set_instance_transform(i, t)
+		# Cabeza y gorra: solo la mitad que toca este tick, salvo en ovación.
+		if ova or (i % 2) == _head_half:
+			var ty: float = atan2(p.x - ball_pos.x, p.z - ball_pos.z) + PI
+			head_yaw[i] = lerp_angle(head_yaw[i], ty, minf(1.0, dt * 4.5))
+			var sy: = 1.0
+			var bt: float = fmod(time * 0.31 * jitters[i] + phases[i] * 3.0, 6.5)
+			if bt < 0.1:
+				sy = 0.35
+			var head_base: = y + 0.42 + 0.34 * builds[i].y
+			if ova and stand_up[i]:
+				head_base += 0.16
+			var t: = Transform3D(Basis(Vector3.UP, head_yaw[i]).scaled(Vector3(1.05, sy * 1.05, 1.05)), p + Vector3(0, head_base, 0))
+			heads.set_instance_transform(i, t)
 
-		if cap_ok[i]:
-			caps.set_instance_transform(i, Transform3D(Basis.IDENTITY, p + Vector3(0, head_base + 0.14, 0)))
+			if cap_ok[i]:
+				caps.set_instance_transform(i, Transform3D(Basis.IDENTITY, p + Vector3(0, head_base + 0.14, 0)))
 	if frozen:
 		_bodies_frozen_written = true

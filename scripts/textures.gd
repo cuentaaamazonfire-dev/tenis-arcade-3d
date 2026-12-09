@@ -473,7 +473,7 @@ static func tier_texture() -> ImageTexture:
 	for r in rows:
 		var base_y: = h - (r + 1) * row_h
 		var depth: = float(r) / float(rows - 1)
-		var dim: = lerpf(1.0, 0.78, depth)
+		var dim: = lerpf(1.05, 0.60, depth)
 		img.fill_rect(Rect2i(0, base_y + row_h - 6, w, 6), Color("#1d2536"))
 		img.fill_rect(Rect2i(0, base_y + row_h - 8, w, 2), Color("#323c52"))
 		for c in cols:

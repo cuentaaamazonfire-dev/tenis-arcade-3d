@@ -24,6 +24,16 @@ func _spots_of(court: Node) -> Array:
 			out.append(nd)
 	return out
 
+func _sun_of(court: Node) -> DirectionalLight3D:
+	var stack: Array = [court]
+	while stack.size() > 0:
+		var nd: Node = stack.pop_back()
+		for ch in nd.get_children():
+			stack.append(ch)
+		if nd is DirectionalLight3D:
+			return nd
+	return null
+
 func run():
 	# Mapeo densidad de público por calidad.
 	assert(is_equal_approx(MatchView.crowd_density_for_quality(0), 0.5))
@@ -33,27 +43,42 @@ func run():
 	assert(is_equal_approx(MatchView.crowd_density_for_quality(-1), 0.5))
 	print("PASS calidad: densidad 0.5 / 0.75 / 1.0 con clamp")
 	# Entorno por calidad, de día y de noche.
+	# Media ya no lleva SSAO ni sombras de focos ni MSAA: es un pase a
+	# pantalla completa y 4 mapas de sombra extra por frame. Alta es
+	# exactamente el comportamiento de antes.
+	assert(MatchView.crowd_low_power_for_quality(0) == true)
+	assert(MatchView.crowd_low_power_for_quality(1) == true)
+	assert(MatchView.crowd_low_power_for_quality(2) == false)
+	assert(MatchView.msaa_for_quality(0) == Viewport.MSAA_DISABLED)
+	assert(MatchView.msaa_for_quality(1) == Viewport.MSAA_DISABLED)
+	assert(MatchView.msaa_for_quality(2) == Viewport.MSAA_2X)
+	print("PASS calidad: low_power en Baja/Media, MSAA solo en Alta")
 	for q in [0, 1, 2]:
 		var day: Node = CourtBuilder.build("clay", 0, q)
 		root.add_child(day)
 		var e: Environment = _env_of(day)
 		assert(e != null)
-		assert(e.ssao_enabled == (q >= 1), "SSAO solo en Media/Alta")
+		assert(e.ssao_enabled == (q >= 2), "SSAO solo en Alta")
 		assert(e.glow_enabled == (q >= 2), "glow solo en Alta")
+		var sun: DirectionalLight3D = _sun_of(day)
+		assert(sun != null)
+		assert(is_equal_approx(sun.directional_shadow_max_distance, 60.0 if q >= 2 else 30.0), "sombra del sol recortada en Baja/Media")
 		day.queue_free()
 		var night: Node = CourtBuilder.build("clay", 1, q)
 		root.add_child(night)
 		var en: Environment = _env_of(night)
 		assert(en != null)
-		assert(en.ssao_enabled == (q >= 1))
+		assert(en.ssao_enabled == (q >= 2))
 		assert(en.glow_enabled == (q >= 2))
+		assert(is_equal_approx(en.ambient_light_energy, 0.68), "ambiente nocturno 0.68")
 		var spots: Array = _spots_of(night)
 		assert(spots.size() == 4, "noche tiene 4 focos")
 		for sp in spots:
-			assert(sp.shadow_enabled == (q >= 1), "focos sin sombra solo en Baja")
+			assert(sp.shadow_enabled == (q >= 2), "focos sin sombra en Baja/Media")
+			assert(is_equal_approx(sp.light_energy, 2.6), "focos a 2.6")
 		night.queue_free()
 		await process_frame
-	print("PASS calidad: SSAO/glow/focos por nivel, día y noche")
+	print("PASS calidad: SSAO/glow/focos/sol por nivel, día y noche")
 	# El menú arranca en Alta por defecto, como hasta ahora.
 	var sfx := SoundKit.new()
 	root.add_child(sfx)

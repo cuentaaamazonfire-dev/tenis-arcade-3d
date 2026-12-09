@@ -14,7 +14,8 @@ func run():
   # El cuerpo se actualiza a ~15 Hz (ver CrowdFX.body_updated_this_tick);
   # en los ticks sin actualización de cuerpo su transformada es la del
   # tick anterior y no debe compararse con la fórmula del instante actual.
-  # La cabeza sí se actualiza en cada tick.
+  # La cabeza se actualiza en mitades alternas por tick, así que tampoco
+  # se compara aquí (solo se comprueban cuerpo y piernas).
   if not c.body_updated_this_tick:continue
   var ova:bool=c.force_ovation or c.ova_t>0.0
   for i in c.n:
