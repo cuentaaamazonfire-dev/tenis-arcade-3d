@@ -20,10 +20,14 @@ var last_cfg: = {"surface": "clay", "diff": 1, "sets": 1}
 var in_career_match: = false
 var pad_inv_x: = true
 var pad_inv_y: = false
+# Calidad gráfica: 0 Baja, 1 Media, 2 Alta (por defecto). Se guarda en
+# user://settings.cfg y se aplica a cada partido y entrenamiento.
+var quality: = 2
 
 func _ready() -> void :
 	randomize()
 	_load_pad_settings()
+	_load_quality()
 	_register_inputs()
 	var args: = OS.get_cmdline_user_args()
 	var dbg: = DebugHarness.new()
@@ -49,6 +53,8 @@ func _ready() -> void :
 	menus.pad_invert.connect(_on_pad_invert)
 	menus.pad_inv_x = pad_inv_x
 	menus.pad_inv_y = pad_inv_y
+	menus.quality_changed.connect(_on_quality_changed)
+	menus.quality = quality
 	menus.show_menu(career)
 	dbg.run_late(args)
 
@@ -111,6 +117,24 @@ func _load_pad_settings() -> void :
 			cfg.set_value("pad", "inv_x", true)
 			cfg.save("user://padcfg.cfg")
 
+func _load_quality() -> void :
+	quality = 2
+	var cfg: = ConfigFile.new()
+	if cfg.load("user://settings.cfg") == OK:
+		quality = clampi(int(cfg.get_value("settings", "quality", 2)), 0, 2)
+
+func _save_quality() -> void :
+	var cfg: = ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("settings", "quality", quality)
+	cfg.save("user://settings.cfg")
+
+func _on_quality_changed(idx: int) -> void :
+	quality = clampi(idx, 0, 2)
+	_save_quality()
+	menus.quality = quality
+	menus.show_menu(career)
+
 func set_pad_invert(axis_x: bool, inverted: bool) -> void :
 	if axis_x:
 		pad_inv_x = inverted
@@ -162,6 +186,7 @@ func _start_match(cfg: Dictionary) -> void :
 	match_view.set_meta("cpu_label", cfg.get("cpu_label", "CPU"))
 	match_view.set_meta("day", cfg.get("day", false))
 	match_view.set_meta("tod", cfg.get("tod", -1))
+	match_view.set_meta("quality", quality)
 	match_view.setup(cfg)
 	add_child(match_view)
 	match_view.match_finished.connect(_on_match_finished)
@@ -378,13 +403,17 @@ func _tourney_resolve(win: bool, M) -> void :
 
 func _on_training() -> void :
 	_sync_career()
-	if career == null:
-		return
+	# Sin carrera guardada (p. ej. desde Minijuegos en una primera sesión),
+	# el entrenamiento no depende del calendario: usa la última superficie
+	# de exhibición, o arcilla por defecto. Antes esto hacía `return` en
+	# silencio y los botones de Minijuegos parecían no hacer nada.
+	var surf: String = str(last_cfg.get("surface", "clay"))
+	if career != null:
+		var tidx: int = int(career.data.tour.idx) if career.data.tour != null else int(career.data.tIdx)
+		tidx = clampi(tidx, 0, career.cal().size() - 1)
+		surf = career.cal()[tidx].s
 	training_view = TrainingView.new()
-	var tidx: int = int(career.data.tour.idx) if career.data.tour != null else int(career.data.tIdx)
-	tidx = clampi(tidx, 0, career.cal().size() - 1)
-	var surf: String = career.cal()[tidx].s
-	training_view.setup({"surface": surf, "look": 1, "mode": menus.training_mode})
+	training_view.setup({"surface": surf, "look": 1, "mode": menus.training_mode, "quality": quality})
 	add_child(training_view)
 	training_view.quit_to_menu.connect(_on_training_quit)
 	await get_tree().process_frame

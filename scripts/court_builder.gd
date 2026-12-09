@@ -228,9 +228,12 @@ static func _figure(shirt_c: Color, skin_c: Color, shorts_c: Color, pose: String
 				pass
 	return root
 
-static func build(surface: String, day_v = false) -> Node3D:
+static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 
 	var tod: int = (0 if day_v else 1) if day_v is bool else int(day_v)
+	# Calidad gráfica: 0 Baja, 1 Media, 2 Alta (por defecto, como hasta ahora).
+	# Baja: sin glow ni SSAO y focos de noche sin sombra. Media: sin glow.
+	var q: int = clampi(quality, 0, 2)
 	var root: = Node3D.new()
 	root.name = "Court"
 
@@ -682,7 +685,7 @@ static func build(surface: String, day_v = false) -> Node3D:
 	# ACES mantiene los focos y las líneas blancas sin quemar los colores.
 	e.tonemap_mode = Environment.TONE_MAPPER_ACES
 	e.tonemap_exposure = (1.02 if tod == 0 else (1.10 if tod == 2 else 1.12))
-	e.glow_enabled = true
+	e.glow_enabled = q >= 2
 	e.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	if tod == 1:
 		e.glow_intensity = 0.42
@@ -706,7 +709,7 @@ static func build(surface: String, day_v = false) -> Node3D:
 		e.adjustment_contrast = 1.05
 		e.adjustment_saturation = 1.04
 	# Oclusión ambiental: pies, red y objetos dejan de parecer flotando.
-	e.ssao_enabled = true
+	e.ssao_enabled = q >= 1
 	e.ssao_radius = 1.15
 	e.ssao_intensity = (1.4 if tod == 1 else 1.1)
 	e.ssao_power = 1.45
@@ -746,7 +749,7 @@ static func build(surface: String, day_v = false) -> Node3D:
 				spot.spot_attenuation = 0.85
 				spot.light_energy = 2.3
 				spot.light_color = Color("#fff6e4")
-				spot.shadow_enabled = true
+				spot.shadow_enabled = q >= 1
 				spot.shadow_bias = 0.02
 				spot.shadow_normal_bias = 0.9
 				spot.shadow_blur = 0.7

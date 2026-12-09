@@ -12,6 +12,7 @@ signal rematch
 signal back_to_menu
 signal career_deleted
 signal pad_invert(axis_x: bool, inverted: bool)
+signal quality_changed(quality: int)
 
 const DIFFS: = ["FÁCIL", "NORMAL", "DIFÍCIL"]
 var surface: = "clay"
@@ -27,6 +28,9 @@ var training_from: = "career"
 var training_mode: = "cans"
 var pad_inv_x: = false
 var pad_inv_y: = false
+# Calidad gráfica: 0 Baja, 1 Media, 2 Alta (por defecto). La guarda Main en
+# user://settings.cfg; aquí solo se muestra y se emite el cambio.
+var quality: = 2
 var root_box: VBoxContainer
 var sfx: SoundKit
 var focus_first: Control
@@ -1085,6 +1089,10 @@ func show_menu(p_career: Career) -> void :
 		pad_invert.emit(false, i == 1))]))
 	root_box.add_child(_row([_sub("Eje X", 14), _opt_group(["NORMAL", "INVERTIDO"], 1 if pad_inv_x else 0, func(i):
 		pad_invert.emit(true, i == 1))]))
+	root_box.add_child(_sub("CALIDAD GRÁFICA", 15, Color("#ffe27a")))
+	root_box.add_child(_row([_sub("Calidad", 14), _opt_group(["BAJA", "MEDIA", "ALTA"], quality, func(i):
+		quality_changed.emit(i))]))
+	root_box.add_child(_sub("BAJA: mitad de público, sin brillo ni oclusión, focos sin sombra · MEDIA: 3/4 de público, sin brillo · ALTA: todo como ahora", 13, Color("#8ea2d8")))
 	root_box.add_child(_sub("Mando: stick mover · A golpe (mantén para cargar) · X globo · B dejada · LB camara · START pausa\nTeclado: WASD/flechas · ESPACIO golpe (mantén para cargar) · Z globo · SHIFT dejada · C camara · P pausa\nAl golpear, el jugador ajusta solo 1-2 pasos hacia la bola; tú controlas el resto del movimiento.", 13, Color("#8ea2d8")))
 	wt.grab_focus()
 

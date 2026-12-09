@@ -11,6 +11,11 @@ func run():
   c.ball_pos=Vector3(sin(frame*.03)*5,1,cos(frame*.03)*11+11)
   c.update([1.0/60,1.0/30,.1,.012][frame%4],float(frame%60)/60)
   if frame%6!=0 or c.vis_acc>0.0:continue
+  # El cuerpo se actualiza a ~15 Hz (ver CrowdFX.body_updated_this_tick);
+  # en los ticks sin actualización de cuerpo su transformada es la del
+  # tick anterior y no debe compararse con la fórmula del instante actual.
+  # La cabeza sí se actualiza en cada tick.
+  if not c.body_updated_this_tick:continue
   var ova:bool=c.force_ovation or c.ova_t>0.0
   for i in c.n:
    if c.empty[i]:

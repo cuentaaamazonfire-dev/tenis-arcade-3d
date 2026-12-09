@@ -74,10 +74,13 @@ func _mat(c: Color) -> StandardMaterial3D:
 
 func setup(cfg: Dictionary) -> void :
 	mode = String(cfg.get("mode", "cans"))
-	add_child(CourtBuilder.build(cfg.get("surface", "grass"), true))
+	var q: int = clampi(int(cfg.get("quality", 2)), 0, 2)
+	add_child(CourtBuilder.build(cfg.get("surface", "grass"), true, q))
 	crowd = CrowdFX.new()
 	add_child(crowd)
-	crowd.build()
+	crowd.build(MatchView.crowd_density_for_quality(q))
+	# En Baja, los cuerpos del público van a ~100 ms en vez de ~15 Hz.
+	crowd.low_power = q == 0
 	sfx = SoundKit.new()
 	add_child(sfx)
 	fig = PlayerFig.new(cfg.get("look", 0), true)

@@ -14,6 +14,11 @@ signal quit_to_menu
 
 const L: = 23.77
 const NZ: = L / 2.0
+
+# Densidad de público por calidad (0 Baja, 1 Media, 2 Alta). Es la pieza que
+# faltaba para que la optimización del público tuviera efecto en el juego.
+static func crowd_density_for_quality(q: int) -> float:
+	return [0.5, 0.75, 1.0][clampi(q, 0, 2)]
 var sim: TennisSim
 var court: Node3D
 var crowd: CrowdFX
@@ -360,7 +365,8 @@ func _ready() -> void :
 		sim.surface = get_meta("surface", "clay")
 	surface = get_meta("surface", "clay")
 	var tod_v = get_meta("tod", -1)
-	court = CourtBuilder.build(surface, (0 if get_meta("day", false) else 1) if tod_v == -1 else tod_v)
+	var quality: int = clampi(int(get_meta("quality", 2)), 0, 2)
+	court = CourtBuilder.build(surface, (0 if get_meta("day", false) else 1) if tod_v == -1 else tod_v, quality)
 	net_node = court.get_node_or_null("NetMesh")
 	night_mode = ((0 if get_meta("day", false) else 1) if tod_v == -1 else tod_v) == 1
 	fill_light = DirectionalLight3D.new()
@@ -372,7 +378,9 @@ func _ready() -> void :
 	crowd = CrowdFX.new()
 	crowd.night = night_mode
 	add_child(crowd)
-	crowd.build()
+	crowd.build(crowd_density_for_quality(quality))
+	# En Baja, los cuerpos del público van a ~100 ms en vez de ~15 Hz.
+	crowd.low_power = quality == 0
 	# Zocalo del fondo y primeras filas de la grada lejana (z 29.35-30.6). En la mitad
 	# lejana con camara de pista se ocultan: el plano cercano las rebanaba en arcos curvos
 	# visibles y la camara no llega a verlas. Muro y tablones (z <= 29.37) quedan visibles.

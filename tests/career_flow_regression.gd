@@ -86,4 +86,20 @@ func run():
 	print('PASS inscripción por main')
 	Career.delete_save()
 	if FileAccess.file_exists(Career.SAVE_BAK):DirAccess.remove_absolute(Career.SAVE_BAK)
+	# Minijuegos sin carrera guardada: antes _on_training() hacía `return`
+	# en silencio y los botones no abrían nada. Ahora debe crear la vista
+	# con la superficie por defecto y salir limpio a Minijuegos.
+	m.queue_free();await process_frame
+	await boot()
+	ck(m.career == null, 'sin guardado no hay carrera')
+	m.menus.training_mode = 'cans';m.menus.training_from = 'games'
+	m._on_training();await process_frame;await process_frame
+	ck(m.training_view != null, 'minijuegos sin carrera crea la vista')
+	var tv2 = m.training_view
+	tv2.start_serve()
+	for i in 60:tv2._physics_process(1.0 / 60)
+	m._on_training_quit()
+	ck(m.training_view == null, 'salir de minijuegos libera la vista')
+	ck(m.menus.visible, 'salir de minijuegos vuelve al menú')
+	print('PASS minijuegos sin carrera')
 	quit(0)

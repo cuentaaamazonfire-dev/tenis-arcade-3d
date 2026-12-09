@@ -35,6 +35,20 @@ var force_ovation: = false
 var vis_acc: = 0.0
 var n: = 0
 var night: = false
+# Optimización de público (ver update()):
+# - density: 1.0 = comportamiento actual; 0.5 genera 1 de cada 2 personas.
+#   Es un parámetro de build(), con valor por defecto, para no romper la API.
+# - low_power: en modo bajo los cuerpos se actualizan cada ~100 ms en vez de
+#   cada ~66 ms (15 Hz).
+# - body_updated_this_tick: true solo en los ticks en que se reescriben
+#   cuerpo/piernas. Los tests deben comprobar la transformada del cuerpo
+#   solo cuando es true; la cabeza se actualiza en cada tick.
+var density: float = 1.0
+var low_power: bool = false
+var body_updated_this_tick: bool = false
+var _body_acc: float = 0.0
+var _person_counter: int = 0
+var _bodies_frozen_written: bool = false
 
 const SHIRTS: = ["#e2413a", "#f2c230", "#2f7fe0", "#3fb05c", "#f2f2f0", "#e06a2f", "#b45ad9", "#2fc4c4", "#ff8fb1", "#1f4fa8", "#d9d04a", "#e8e8e8", "#d93f7f", "#35b8e0", "#f07a3c", "#7fd14a"]
 
@@ -49,7 +63,9 @@ func _mat() -> StandardMaterial3D:
 	m.albedo_color = Color(0.68, 0.69, 0.74) if night else Color(0.78, 0.76, 0.74)
 	return m
 
-func build() -> void :
+func build(density: float = 1.0) -> void :
+	self.density = clampf(density, 0.05, 1.0)
+	_person_counter = 0
 	var rng: = RandomNumberGenerator.new()
 	rng.seed = 20261011
 
@@ -241,6 +257,12 @@ func build() -> void :
 	CourtBuilder.merge_static_boxes(self)
 
 func _add_person(p0: Vector3, rot: Basis, r: int, c: int, org: Vector3, rng: RandomNumberGenerator, extra: bool = false) -> void :
+	# Densidad: con density < 1.0 se salta una fracción determinista de
+	# personas (p. ej. 1 de cada 2 con 0.5) antes de tocar ningún array, así
+	# que todos los arrays paralelos siguen alineados.
+	_person_counter += 1
+	if density < 1.0 and float(_person_counter % 4) / 4.0 >= density:
+		return
 	var p: Vector3 = p0
 	p.x += rng.randf_range(-0.16, 0.16)
 	p.z += rng.randf_range(-0.16, 0.16)
@@ -361,6 +383,7 @@ func update(dt: float, rally_exc: float) -> void :
 	_update_flashes(dt)
 	vis_acc += dt
 	if vis_acc < 0.033:
+		body_updated_this_tick = false
 		return
 	dt = vis_acc
 	vis_acc = 0.0
@@ -371,6 +394,25 @@ func update(dt: float, rally_exc: float) -> void :
 		sil_t -= dt
 	var ova: = force_ovation or ova_t > 0.0
 	var frozen: = sil_t > 0.0 and not ova
+	# Cadencia de cuerpos: la cabeza sigue a la pelota en cada tick visual
+	# (~30 Hz) porque es lo que se nota al seguir la bola, pero cuerpo y
+	# piernas se reescriben a ~15 Hz (cada ~100 ms en modo bajo). En ovación
+	# el salto es el gesto visible, así que ahí el cuerpo va a cada tick.
+	# En silencio (frozen) el cuerpo es constante (y = -0.05, sentado), así
+	# que se escribe una sola vez y luego se congela.
+	_body_acc += dt
+	# Intervalos con margen frente al redondeo de 1/30 s: 0.06 s se alcanza
+	# en 2 ticks visuales (~15 Hz) y 0.09 s en 3 ticks (~100 ms en modo bajo).
+	var body_interval: float = 0.09 if low_power else 0.06
+	# En silencio el cuerpo es constante (y = -0.05, sentado): no se
+	# reescribe, salvo la primera vez (frozen_first, abajo).
+	var do_body: bool = (ova or _body_acc >= body_interval) and not frozen
+	if do_body:
+		_body_acc = 0.0
+	if not frozen:
+		_bodies_frozen_written = false
+	var frozen_first: bool = frozen and not _bodies_frozen_written
+	body_updated_this_tick = do_body or frozen_first
 	var bodies: MultiMesh = mm_body.multimesh
 	var legs: MultiMesh = mm_legs.multimesh
 	var heads: MultiMesh = mm_head.multimesh
@@ -380,7 +422,8 @@ func update(dt: float, rally_exc: float) -> void :
 		if empty[i]:
 			continue
 		var zh: = _hide_for_cam(base_pos[i].z)
-		if zh != cam_hidden[i]:
+		var cam_changed: bool = zh != cam_hidden[i]
+		if cam_changed:
 			cam_hidden[i] = zh
 			if zh:
 				bodies.set_instance_transform(i, zero_t)
@@ -404,10 +447,14 @@ func update(dt: float, rally_exc: float) -> void :
 			var frq: float = 1.9 + 4.5 * exc
 			y = sin(time * frq * jitters[i] + ph) * amp
 
-		var body_basis: Basis = body_standing_basis[i] if ova and stand_up[i] else body_seated_basis[i]
-		var t: = Transform3D(body_basis, p + Vector3(0, y + 0.42, 0))
-		bodies.set_instance_transform(i, t)
-		legs.set_instance_transform(i, Transform3D(leg_basis[i], p + Vector3(0, y + 0.16, 0)))
+		# Cuerpo/piernas solo en su cadencia (o al reaparecer tras la cámara,
+		# o la primera vez en silencio). La cabeza se escribe siempre abajo.
+		var write_body: bool = do_body or cam_changed or frozen_first
+		if write_body:
+			var body_basis: Basis = body_standing_basis[i] if ova and stand_up[i] else body_seated_basis[i]
+			var t: = Transform3D(body_basis, p + Vector3(0, y + 0.42, 0))
+			bodies.set_instance_transform(i, t)
+			legs.set_instance_transform(i, Transform3D(leg_basis[i], p + Vector3(0, y + 0.16, 0)))
 
 		var ty: float = atan2(p.x - ball_pos.x, p.z - ball_pos.z) + PI
 		head_yaw[i] = lerp_angle(head_yaw[i], ty, minf(1.0, dt * 4.5))
@@ -418,8 +465,10 @@ func update(dt: float, rally_exc: float) -> void :
 		var head_base: = y + 0.42 + 0.34 * builds[i].y
 		if ova and stand_up[i]:
 			head_base += 0.16
-		t = Transform3D(Basis(Vector3.UP, head_yaw[i]).scaled(Vector3(1.05, sy * 1.05, 1.05)), p + Vector3(0, head_base, 0))
+		var t: = Transform3D(Basis(Vector3.UP, head_yaw[i]).scaled(Vector3(1.05, sy * 1.05, 1.05)), p + Vector3(0, head_base, 0))
 		heads.set_instance_transform(i, t)
 
 		if cap_ok[i]:
 			caps.set_instance_transform(i, Transform3D(Basis.IDENTITY, p + Vector3(0, head_base + 0.14, 0)))
+	if frozen:
+		_bodies_frozen_written = true
