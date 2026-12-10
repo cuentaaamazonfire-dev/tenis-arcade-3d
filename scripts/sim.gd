@@ -2347,14 +2347,18 @@ func human_control(e: Player, dt: float) -> void :
 			elif serve_stage == "toss":
 
 				var _st: = "kick" if want_lob else ("slice" if inp.y < -0.4 else "")
+				# Medidor de potencia estilo Virtua Tennis: la barra se llena
+				# con el lanzamiento y la zona verde ([0.88, 1.0], la misma
+				# que dibuja el medidor) es la única buena. Solo se saca en
+				# verde; fuera de verde es falta de saque (primera -> segundo
+				# saque, segunda -> doble falta; lo gestiona fault()).
 				var _q: float = 1.0 - clamp(absf(ball.toss_t - 0.5) / 0.45, 0.0, 1.0)
-				if _q <= 0.03 or ball.y < 2.75:
-					# Intento de swing sin contacto o dejar caer el lanzamiento = falta.
+				if _q < 0.88:
 					e.swing = 0.3
 					events.append({"t": "swing_miss"})
-					fault("SIN CONTACTO")
+					fault("Fuera de la zona verde")
 				else:
-					do_serve(e, maxf(_q, 0.4), _st)
+					do_serve(e, _q, _st)
 
 		return
 

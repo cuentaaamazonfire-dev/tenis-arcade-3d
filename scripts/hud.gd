@@ -326,13 +326,30 @@ func _ready() -> void :
 	serve_needle.position = Vector2(-2, -1)
 	serve_meter.add_child(serve_needle)
 	mlab = Label.new()
-	mlab.text = "SAQUE"
+	mlab.text = "POTENCIA"
 	mlab.position = Vector2(-8, -26)
 	mlab.add_theme_font_size_override("font_size", 11)
 	mlab.add_theme_color_override("font_color", Color.WHITE)
 	mlab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 	mlab.add_theme_constant_override("outline_size", 4)
 	serve_meter.add_child(mlab)
+	# Leyenda mínima del medidor de potencia: solo se saca en verde.
+	var mleg1 = Label.new()
+	mleg1.text = "VERDE = SACA"
+	mleg1.position = Vector2(-30, 188)
+	mleg1.add_theme_font_size_override("font_size", 10)
+	mleg1.add_theme_color_override("font_color", Color("#49d96b"))
+	mleg1.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	mleg1.add_theme_constant_override("outline_size", 3)
+	serve_meter.add_child(mleg1)
+	var mleg2 = Label.new()
+	mleg2.text = "FUERA = FALTA"
+	mleg2.position = Vector2(-30, 201)
+	mleg2.add_theme_font_size_override("font_size", 10)
+	mleg2.add_theme_color_override("font_color", Color("#ff6b6b"))
+	mleg2.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+	mleg2.add_theme_constant_override("outline_size", 3)
+	serve_meter.add_child(mleg2)
 
 
 

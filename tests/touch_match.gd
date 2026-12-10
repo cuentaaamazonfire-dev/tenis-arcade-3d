@@ -20,7 +20,8 @@ func run():
  press(1,hp,false);await process_frame
  print("TOUCH SERVE stage ",mv.sim.serve_stage);assert(mv.sim.serve_stage=="toss")
  var _steps:int=0
- while mv.sim.ball.y < 2.8 and _steps < 120:
+ # Medidor de potencia: solo se saca en verde (toss_t >= 0.46, q >= 0.88).
+ while mv.sim.ball.toss_t < 0.46 and _steps < 120:
   _steps+=1;mv._physics_process(1.0/60);await process_frame
  print("TOUCH SERVE toss height ",mv.sim.ball.y," steps ",_steps);assert(mv.sim.ball.y >= 2.8 and mv.sim.serve_stage=="toss")
  press(1,hp,true);await process_frame;mv._physics_process(1.0/60)
