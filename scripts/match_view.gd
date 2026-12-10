@@ -83,14 +83,20 @@ static func ring_params(spd: float) -> Vector2:
 	var f: = clampf(spd / 45.0, 0.0, 1.0)
 	return Vector2(minf(0.6 + 1.0 * f, 1.25), 0.8 + 0.2 * f)
 
+static var _mini_ring_cache: ImageTexture = null
+
 func _make_ring_tex() -> ImageTexture:
+	# Anillo pequeño (64x64) determinista: se regeneraba en cada partido.
+	if _mini_ring_cache != null:
+		return _mini_ring_cache
 	var img: = Image.create(64, 64, false, Image.FORMAT_RGBA8)
 	for y in 64:
 		for x in 64:
 			var r: = Vector2(x - 31.5, y - 31.5).length() / 31.5
 			var a: = clampf(1.0 - absf(r - 0.75) / 0.24, 0.0, 1.0)
 			img.set_pixel(x, y, Color(1, 1, 1, a))
-	return ImageTexture.create_from_image(img)
+	_mini_ring_cache = ImageTexture.create_from_image(img)
+	return _mini_ring_cache
 
 func _set_char_layers(n: Node) -> void:
 	if n is VisualInstance3D:

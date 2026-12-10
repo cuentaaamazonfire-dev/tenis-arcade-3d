@@ -16,6 +16,35 @@ var tourney: = {}
 var in_tourney_match: = false
 var match_view: MatchView
 var sfx: SoundKit
+# Velo de carga (v3): la construcción del partido sigue bloqueando el
+# hilo principal un rato en el primer partido; mostrar "Cargando
+# partido…" y dejar que se pinte un frame antes de construirlo, para que
+# el navegador no se quede en la pantalla anterior congelada.
+var _loading_veil: CanvasLayer = null
+
+func _show_loading_veil() -> void :
+	if _loading_veil != null:
+		_loading_veil.visible = true
+		return
+	_loading_veil = CanvasLayer.new()
+	_loading_veil.layer = 100
+	var bg: = ColorRect.new()
+	bg.color = Color(0.04, 0.07, 0.12, 0.95)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_loading_veil.add_child(bg)
+	var lbl: = Label.new()
+	lbl.text = "Cargando partido…"
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	lbl.set_anchors_preset(Control.PRESET_FULL_RECT)
+	lbl.add_theme_font_size_override("font_size", 36)
+	lbl.add_theme_color_override("font_color", Color("#f2d23c"))
+	_loading_veil.add_child(lbl)
+	add_child(_loading_veil)
+
+func _hide_loading_veil() -> void :
+	if _loading_veil != null:
+		_loading_veil.visible = false
 var last_cfg: = {"surface": "clay", "diff": 1, "sets": 1}
 var in_career_match: = false
 var pad_inv_x: = true
@@ -178,6 +207,10 @@ func _start_match(cfg: Dictionary) -> void :
 	var old = match_view
 	if old:
 		old.visible = false
+	# Velo antes de construir: que se pinte un frame para que el usuario
+	# vea que el partido está cargando, no la pantalla anterior congelada.
+	_show_loading_veil()
+	await get_tree().process_frame
 	match_view = MatchView.new()
 	match_view.set_meta("surface", cfg.surface)
 	match_view.set_meta("cpu_look", cfg.get("cpu_look", 2))
@@ -197,6 +230,7 @@ func _start_match(cfg: Dictionary) -> void :
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 	menus.visible = false
+	_hide_loading_veil()
 	if old and is_instance_valid(old):
 		old.queue_free()
 

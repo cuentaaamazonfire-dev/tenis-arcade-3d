@@ -37,6 +37,18 @@ static var _ground_cache: = {}
 static var _surface_maps_cache: = {}
 static var _sky_cache: Texture2D = null
 static var _night_sky_cache: Texture2D = null
+# Texturas pequeñas deterministas (semilla fija) que se regeneraban en cada
+# partido, igual que pasaba con la pista en v1: tier (1536x384, ~768
+# figuritas), net, glow, shadow, ring, ball, string y crowd. Se comparten
+# solo como lectura, nunca se mutan.
+static var _tier_cache: Texture2D = null
+static var _net_cache: Texture2D = null
+static var _glow_cache: Texture2D = null
+static var _shadow_cache: Texture2D = null
+static var _ring_cache: Texture2D = null
+static var _ball_cache: Texture2D = null
+static var _string_cache: Texture2D = null
+static var _crowd_cache: Texture2D = null
 
 static func _base_real(surface: String) -> Array:
 	if _base_cache.has(surface):
@@ -104,8 +116,15 @@ static func _mapas_reales(surface: String) -> Array:
 	_mapas_cache[surface] = [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
 	return _mapas_cache[surface]
 
+static var _hdr_cache: Texture2D = null
+
 static func cielo_dia() -> Texture2D:
-	return load("res://assets/art/dia_despejado.hdr")
+	# El HDR (2 MB) se cargaba en cada partido: load() lo libera si nadie
+	# guarda la referencia, igual que pasaba con tennis_anims.tres.
+	if _hdr_cache != null:
+		return _hdr_cache
+	_hdr_cache = load("res://assets/art/dia_despejado.hdr")
+	return _hdr_cache
 
 
 static func court_texture(surface: String, night: bool = false) -> ImageTexture:
@@ -394,8 +413,8 @@ static func ground_texture(surface: String, night: bool = false) -> ImageTexture
 	return ground_tex
 
 static func net_texture() -> ImageTexture:
-
-
+	if _net_cache != null:
+		return _net_cache
 	var w: = 1024
 	var h: = 96
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -409,11 +428,12 @@ static func net_texture() -> ImageTexture:
 	img.fill_rect(Rect2i(0, 0, w, 9), Color("#f2f2f2"))
 	img.fill_rect(Rect2i(0, 9, w, 2), Color(0.75, 0.75, 0.78, 1.0))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_net_cache = ImageTexture.create_from_image(img)
+	return _net_cache
 
 static func string_texture() -> ImageTexture:
-
-
+	if _string_cache != null:
+		return _string_cache
 	var w: = 256
 	var h: = 320
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -434,9 +454,12 @@ static func string_texture() -> ImageTexture:
 		var hx: = rx * sqrt(maxf(0.0, 1.0 - dyn * dyn))
 		img.fill_rect(Rect2i(int(cx - hx), y, int(hx * 2.0), 3), cross_c)
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_string_cache = ImageTexture.create_from_image(img)
+	return _string_cache
 
 static func crowd_texture() -> ImageTexture:
+	if _crowd_cache != null:
+		return _crowd_cache
 	var w: = 512
 	var h: = 256
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -452,9 +475,12 @@ static func crowd_texture() -> ImageTexture:
 				c.a = 0.25 + rng.randf() * 0.6 * depth
 				img.fill_rect(Rect2i(x + rng.randi() % 2, row + rng.randi() % 4, 3, 4), img.get_pixel(x, row).blend(c))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_crowd_cache = ImageTexture.create_from_image(img)
+	return _crowd_cache
 
 static func tier_texture() -> ImageTexture:
+	if _tier_cache != null:
+		return _tier_cache
 	var w: = 1536
 	var h: = 384
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -514,7 +540,8 @@ static func tier_texture() -> ImageTexture:
 	img.fill_rect(Rect2i(0, int(h * 0.44), w, 11), Color("#111826"))
 	img.fill_rect(Rect2i(0, int(h * 0.44), w, 2), Color("#5b6a86"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_tier_cache = ImageTexture.create_from_image(img)
+	return _tier_cache
 
 
 static func night_sky_panorama() -> ImageTexture:
@@ -546,6 +573,8 @@ static func night_sky_panorama() -> ImageTexture:
 	return _night_sky_cache
 
 static func glow_texture() -> ImageTexture:
+	if _glow_cache != null:
+		return _glow_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -557,10 +586,12 @@ static func glow_texture() -> ImageTexture:
 				var a: float = pow(1.0 - d, 2.2)
 				img.set_pixel(x, y, Color(1, 0.97, 0.86, a * 0.85))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_glow_cache = ImageTexture.create_from_image(img)
+	return _glow_cache
 
 static func ball_texture() -> ImageTexture:
-
+	if _ball_cache != null:
+		return _ball_cache
 
 	var w: = 64
 	var h: = 64
@@ -574,9 +605,12 @@ static func ball_texture() -> ImageTexture:
 			img.set_pixel(x, (int(y1) + dy + h) % h, Color("#f7ffe0"))
 			img.set_pixel(x, (int(y2) + dy + h) % h, Color("#f7ffe0"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_ball_cache = ImageTexture.create_from_image(img)
+	return _ball_cache
 
 static func shadow_texture() -> ImageTexture:
+	if _shadow_cache != null:
+		return _shadow_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -588,9 +622,12 @@ static func shadow_texture() -> ImageTexture:
 				var a: float = clamp(1.0 - d, 0.0, 1.0)
 				img.set_pixel(x, y, Color(0, 0, 0, a * a * 0.85))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_shadow_cache = ImageTexture.create_from_image(img)
+	return _shadow_cache
 
 static func ring_texture() -> ImageTexture:
+	if _ring_cache != null:
+		return _ring_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -609,7 +646,8 @@ static func ring_texture() -> ImageTexture:
 			var shade: float = 0.85 if halo > ring else 1.0
 			img.set_pixel(x, y, Color(shade, shade, shade, clampf(a, 0.0, 1.0)))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_ring_cache = ImageTexture.create_from_image(img)
+	return _ring_cache
 
 static func sky_panorama() -> ImageTexture:
 	if _sky_cache != null:

@@ -4,6 +4,16 @@ extends RefCounted
 const L: = 23.77
 const NZ: = L / 2.0
 
+# Caché de arranque (v3): _fbx_figure duplica la biblioteca tennis_anims
+# (1,1 MB) y remapea cada pista en cada oficial de cada partido (~270 ms
+# por oficial). El resultado solo depende del esqueleto: se comparte
+# entre oficiales y partidos. La biblioteca es de solo lectura durante
+# la reproducción (el estado va en cada AnimationPlayer).
+static var _tennis_lib_cache: Dictionary = {}
+# La biblioteca de origen hay que retenerla: load() la libera si nadie
+# guarda la referencia y cada oficial volvía a parsear el .tres (251 ms).
+static var _tennis_source_lib: AnimationLibrary = null
+
 static func _mat(color: Color, rough: float = 0.85) -> StandardMaterial3D:
 	var m: = StandardMaterial3D.new()
 	m.albedo_color = color
@@ -111,29 +121,43 @@ static func _fbx_figure(model: String, shirt: Color, pants: Color, skin: Color, 
 	inst.scale = Vector3.ONE * 0.806
 	var ap: AnimationPlayer = inst.find_child("AnimationPlayer", true, false)
 	if ResourceLoader.exists("res://models/tennis_anims.tres"):
-		var tl: AnimationLibrary = load("res://models/tennis_anims.tres")
+		if _tennis_source_lib == null:
+			_tennis_source_lib = load("res://models/tennis_anims.tres") as AnimationLibrary
+		var tl: AnimationLibrary = _tennis_source_lib
 
 		var fixed: = AnimationLibrary.new()
 		var sk0: = inst.find_child("Skeleton3D", true, false) as Skeleton3D
-		for an in tl.get_animation_list():
-			var an_res: Animation = tl.get_animation(an).duplicate()
-			if sk0 != null:
-				var skp: String = str(ap.get_node(ap.root_node).get_path_to(sk0))
-				for ti in an_res.get_track_count():
-					var tp: = str(an_res.track_get_path(ti))
-					var bone: String = tp.get_slice(":", 1) if ":" in tp else ""
-					if bone != "" and sk0.find_bone(bone) < 0:
-						var alt: String = bone.replace(".", "_")
-						if alt.begins_with("Fist"):
-							alt = "Wrist" + alt.trim_prefix("Fist")
-						if bone == "Body" and sk0.find_bone("Body_2") >= 0:
-							alt = "Body_2"
-						if sk0.find_bone(alt) >= 0:
-							bone = alt
-					if bone != "":
-						an_res.track_set_path(ti, NodePath(skp + ":" + bone))
-			fixed.add_animation(an, an_res)
-		ap.add_animation_library("tennis", fixed)
+		var _lib_key: String = ""
+		if sk0 != null:
+			var _skp: String = str(ap.get_node(ap.root_node).get_path_to(sk0))
+			var _bones: = PackedStringArray()
+			for _bi in sk0.get_bone_count():
+				_bones.append(sk0.get_bone_name(_bi))
+			_lib_key = _skp + "|" + ",".join(_bones)
+		if _lib_key != "" and _tennis_lib_cache.has(_lib_key):
+			ap.add_animation_library("tennis", _tennis_lib_cache[_lib_key])
+		else:
+			for an in tl.get_animation_list():
+				var an_res: Animation = tl.get_animation(an).duplicate()
+				if sk0 != null:
+					var skp: String = str(ap.get_node(ap.root_node).get_path_to(sk0))
+					for ti in an_res.get_track_count():
+						var tp: = str(an_res.track_get_path(ti))
+						var bone: String = tp.get_slice(":", 1) if ":" in tp else ""
+						if bone != "" and sk0.find_bone(bone) < 0:
+							var alt: String = bone.replace(".", "_")
+							if alt.begins_with("Fist"):
+								alt = "Wrist" + alt.trim_prefix("Fist")
+							if bone == "Body" and sk0.find_bone("Body_2") >= 0:
+								alt = "Body_2"
+							if sk0.find_bone(alt) >= 0:
+								bone = alt
+						if bone != "":
+							an_res.track_set_path(ti, NodePath(skp + ":" + bone))
+				fixed.add_animation(an, an_res)
+			if _lib_key != "":
+				_tennis_lib_cache[_lib_key] = fixed
+			ap.add_animation_library("tennis", fixed)
 	var stack: = [inst]
 	while stack.size() > 0:
 		var n = stack.pop_back()
