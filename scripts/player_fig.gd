@@ -34,19 +34,6 @@ var _skin_bind: Dictionary = {}
 var _pose_overrides: Dictionary = {}
 var _bone_branches: Array[PackedInt32Array] = []
 
-# Cachés de arranque (v3): _init duplica bibliotecas de animación y
-# reconstruye mallas en cada partido, siempre con el mismo modelo y los
-# mismos desplazamientos de brazos: el resultado es idéntico entre
-# partidos. Lo cacheado es de solo lectura durante el partido (las poses
-# van por instancia) y nunca se muta por partido.
-static var _rebalanced_libs: Dictionary = {}
-static var _rebalanced_meshes: Dictionary = {}
-static var _rebalanced_skins: Dictionary = {}
-static var _smooth_mesh_cache: Dictionary = {}
-static var _shorts_src: Array = []
-static var _shorts_cache: Dictionary = {}
-static var _foot_points_cache: Dictionary = {}
-
 static func _mat(color: Color) -> StandardMaterial3D:
 	var m: = StandardMaterial3D.new()
 	m.albedo_color = color
@@ -202,22 +189,15 @@ func _init(look: int, is_player0: bool) -> void :
 
 
 	if ResourceLoader.exists("res://models/mocap_anims_mm.tres"):
-		if _rebalanced_libs.has("mocap"):
-			ap.add_animation_library("mocap", _rebalanced_libs["mocap"])
-		else:
-			ap.add_animation_library("mocap", _remap_library(load("res://models/mocap_anims_mm.tres"), skel))
+		ap.add_animation_library("mocap", _remap_library(load("res://models/mocap_anims_mm.tres"), skel))
 	# Las zancadas importadas son acciones de una sola vez. Repetir solo
 	# locomocion y reposo; saques, golpes y reacciones deben acabar.
-	if _rebalanced_libs.has(""):
-		ap.remove_animation_library("")
-		ap.add_animation_library("", _rebalanced_libs[""])
-	else:
-		var base_lib: AnimationLibrary = ap.get_animation_library("").duplicate(true)
-		ap.remove_animation_library("")
-		ap.add_animation_library("", base_lib)
-		for nm in ["Idle", "Idle_Sword", "Idle_Neutral", "Run", "Run_Left", "Run_Right", "Run_Back", "Walk"]:
-			if base_lib.has_animation(nm):
-				base_lib.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
+	var base_lib: AnimationLibrary = ap.get_animation_library("").duplicate(true)
+	ap.remove_animation_library("")
+	ap.add_animation_library("", base_lib)
+	for nm in ["Idle", "Idle_Sword", "Idle_Neutral", "Run", "Run_Left", "Run_Right", "Run_Back", "Walk"]:
+		if base_lib.has_animation(nm):
+			base_lib.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
 	# La pose de reposo del Skeleton incluye una pose importada distinta del
 	# bind de la piel. Los zapatos deben reconstruirse desde el bind real.
 	for mesh in skel.find_children("*", "MeshInstance3D", true, false):
@@ -243,11 +223,6 @@ func _init(look: int, is_player0: bool) -> void :
 # Shoe geometry in each foot bone's skin-bind space, measured once.
 var _foot_points: Dictionary = {}
 func _cache_foot_geometry() -> void:
-	# La geometría de los pies solo depende del modelo y de _skin_bind
-	# (idéntico en todos los personajes): se mide una vez por sesión.
-	if not _foot_points_cache.is_empty():
-		_foot_points = _foot_points_cache
-		return
 	for mi in skel.find_children("*","MeshInstance3D",true,false):
 		if mi.skin==null: continue
 		var bone_map: Array = []
@@ -268,7 +243,6 @@ func _cache_foot_geometry() -> void:
 					if bone<0 or not skel.get_bone_name(bone).begins_with("Foot_") or weights[vi*per+k]<0.999: continue
 					if not _foot_points.has(bone): _foot_points[bone]=PackedVector3Array()
 					_foot_points[bone].append(_skin_bind[bone].affine_inverse()*vertices[vi])
-	_foot_points_cache = _foot_points
 
 var ankle_bones: Array = []
 
@@ -342,32 +316,21 @@ func _transplant_shorts() -> void :
 
 	if not ResourceLoader.exists(SHORTS_MODEL):
 		return
-	if _shorts_src.is_empty():
-		var donor0: = (load(SHORTS_MODEL) as PackedScene).instantiate()
-		var src0: = donor0.find_child("Casual_Legs", true, false) as MeshInstance3D
-		if src0 == null:
-			donor0.queue_free()
-			return
-		_shorts_src = [src0.mesh, src0.skin]
-		donor0.queue_free()
-	var src_mesh: Mesh = _shorts_src[0]
-	var src_skin: Skin = _shorts_src[1]
+	var donor: = (load(SHORTS_MODEL) as PackedScene).instantiate()
+	var src: = donor.find_child("Casual_Legs", true, false) as MeshInstance3D
 	var old: = skel.get_node_or_null("Casual2_Legs") as MeshInstance3D
-	if old == null:
+	if src == null or old == null:
+		donor.queue_free()
 		return
 	var legs: = MeshInstance3D.new()
 	legs.name = "Shorts_Legs"
-	# El pantalón afilado es determinista para la misma malla de origen.
-	if _shorts_cache.has(src_mesh):
-		legs.mesh = _shorts_cache[src_mesh]
-	else:
-		legs.mesh = _shorts_tapered(src_mesh)
-		_shorts_cache[src_mesh] = legs.mesh
-	legs.skin = src_skin
+	legs.mesh = _shorts_tapered(src.mesh)
+	legs.skin = src.skin
 	legs.skeleton = NodePath("..")
 	legs.cast_shadow = old.cast_shadow
 	skel.add_child(legs)
 	old.queue_free()
+	donor.queue_free()
 
 const SMOOTH_ANGLE_DEG: = 72.0
 
@@ -380,14 +343,7 @@ func _smooth_body_meshes() -> void:
 		var m: = mi as MeshInstance3D
 		if m.skin == null or m.mesh == null:
 			continue
-		# La malla reequilibrada es la misma en todos los partidos (caché
-		# de _rebalance_arms), así que el suavizado también se comparte.
-		if _smooth_mesh_cache.has(m.mesh):
-			m.mesh = _smooth_mesh_cache[m.mesh]
-			continue
-		var sm: Mesh = smooth_mesh(m.mesh, SMOOTH_ANGLE_DEG)
-		_smooth_mesh_cache[m.mesh] = sm
-		m.mesh = sm
+		m.mesh = smooth_mesh(m.mesh, SMOOTH_ANGLE_DEG)
 
 # Cara: anade a la malla de la cabeza (misma piel de huesos, peso 1 al hueso Head) esclerotica,
 # iris, pupila, brillo y boca. Solo geometria nueva y materiales propios; no cambia huesos ni poses.
@@ -415,13 +371,6 @@ func _enhance_face() -> void:
 	var hm: = skel.get_node_or_null("Casual2_Head") as MeshInstance3D
 	if hm == null or hm.mesh == null:
 		return
-	# La malla de la cabeza es compartida con otros PlayerFig por la caché
-	# de suavizado (v3): duplicarla antes de añadirle los ojos, o el
-	# segundo personaje acumularía las superficies de la cara.
-	var am0: = hm.mesh as ArrayMesh
-	if am0 == null:
-		return
-	hm.mesh = am0.duplicate()
 	var am: = hm.mesh as ArrayMesh
 	if am == null or am.get_surface_count() < 5:
 		return
@@ -3145,15 +3094,6 @@ func _rebalance_arms() -> void:
 		skel.set_bone_pose_position(bi,skel.get_bone_pose_position(bi)+shift)
 	for mi in skel.find_children("*","MeshInstance3D",true,false):
 		if mi.skin==null or not mi.mesh is ArrayMesh:continue
-		# Malla y piel reequilibradas: deterministas (misma malla de origen
-		# y mismos desplazamientos de brazos en todos los partidos). La
-		# malla de origen se comparte entre instancias del mismo GLB.
-		var src_mesh: Mesh = mi.mesh
-		var src_skin: Skin = mi.skin
-		if _rebalanced_meshes.has(src_mesh) and _rebalanced_skins.has(src_skin):
-			mi.mesh = _rebalanced_meshes[src_mesh]
-			mi.skin = _rebalanced_skins[src_skin]
-			continue
 		var skin:Skin=mi.skin.duplicate()
 		var ids:Array[int]=[]
 		for i in skin.get_bind_count():
@@ -3182,15 +3122,11 @@ func _rebalance_arms() -> void:
 			ar[Mesh.ARRAY_VERTEX]=verts;ar[Mesh.ARRAY_NORMAL]=normals
 			result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,ar)
 			result.surface_set_material(si,mi.mesh.surface_get_material(si))
-		_rebalanced_meshes[src_mesh] = result
-		_rebalanced_skins[src_skin] = skin
 		mi.mesh=result;mi.skin=skin
 	# Imported animation translations use old lengths. Source retargeted
 	# libraries are regenerated from this rig and already have new lengths.
 	for libname in ap.get_animation_library_list():
 		if libname in ["newfore","newback","articulated"]:continue
-		if _rebalanced_libs.has(libname):
-			ap.remove_animation_library(libname);ap.add_animation_library(libname,_rebalanced_libs[libname]);continue
 		var lib:AnimationLibrary=ap.get_animation_library(libname).duplicate(true)
 		ap.remove_animation_library(libname);ap.add_animation_library(libname,lib)
 		for an in lib.get_animation_list():
@@ -3207,7 +3143,6 @@ func _rebalance_arms() -> void:
 				var shift:Vector3=after.origin-before.origin
 				for ki in anim.track_get_key_count(ti):anim.track_set_key_value(ti,ki,anim.track_get_key_value(ti,ki)+shift)
 			lib.remove_animation(an);lib.add_animation(an,anim)
-		_rebalanced_libs[libname]=lib
 
 # Coloca la mano de apoyo y su muneca sobre el esqueleto actual. Los retratos de menu no pasan por el bucle de partido,
 # y sin esto la muneca (cilindro de 1 m por defecto) y la mano abierta se quedaban en el origen, en el suelo.

@@ -67,6 +67,16 @@ const CAM_MODES: = [
 ]
 var cam_mode: = 1
 
+# Cámara VT (v6, por defecto): pose alta fija detrás de la línea de fondo
+# durante el peloteo, sin paneo, sin empujón y sin repetición automática;
+# el primer plano solo sale al final de set/partido. La tecla C (o el
+# botón de cámara táctil) alterna al modo cinematográfico actual.
+var vt_cam: = true
+var _vt_closeup_ok: = false
+
+func _vt_active() -> bool:
+	return vt_cam and cam_mode == 1
+
 static func camera_pose(mode: int, near: bool) -> Dictionary:
 	# Misma altura, distancia y FOV en los dos lados: solo se refleja Z sobre
 	# la red. Es la única fuente de verdad para cámara, también en tests.
@@ -528,11 +538,11 @@ func _ready() -> void :
 	add_child(bounce_ring)
 
 
-	for i in 9:
+	for i in 18:
 		var t: = MeshInstance3D.new()
 		var ts: = SphereMesh.new()
-		ts.radius = 0.038
-		ts.height = 0.076
+		ts.radius = 0.05
+		ts.height = 0.10
 		var tm: = StandardMaterial3D.new()
 		tm.albedo_color = Color(0.88, 1.0, 0.35, 0.58)
 		tm.emission_enabled = true
@@ -859,12 +869,20 @@ func spawn_dust(pos: Vector3, n: int, col: Color, sc: float = 1.0) -> void :
 
 func _unhandled_input(event: InputEvent) -> void :
 	if event.is_action_pressed("camera") and not demo:
-		cam_mode = (cam_mode + 1) % CAM_MODES.size()
+		# Tres estados: VT (fija, por defecto) -> cinematográfica alta ->
+		# cinematográfica baja -> VT. El modo VT siempre va con cam_mode 1.
+		if vt_cam:
+			vt_cam = false
+		elif cam_mode == 1:
+			cam_mode = 0
+		else:
+			cam_mode = 1
+			vt_cam = true
 		# Corte directo al nuevo modo: el vuelo interpolado cruzaba la grada.
 		var ncc: Dictionary = camera_pose(cam_mode, sim.pl[0].near)
 		cam.position = ncc["pos"]
 		cam.fov = ncc["fov"]
-		cam_look = Vector3(sim.ball.x * (0.025 if cam_mode == 1 else 0.2), ncc["look_y"], NZ)
+		cam_look = Vector3(0.0 if _vt_active() else sim.ball.x * (0.025 if cam_mode == 1 else 0.2), ncc["look_y"], NZ)
 		return
 	if replaying:
 		if (event is InputEventKey and event.pressed and not event.echo) or (event is InputEventJoypadButton and event.pressed):
@@ -1296,7 +1314,9 @@ func _physics_process(dt: float) -> void :
 			var pk: float = clampf(perfect_t / 0.45, 0.0, 1.0)
 			t.mat.albedo_color = Color(0.88, 1.0, 0.35).lerp(Color(1, 1, 1), heat).lerp(Color(1.0, 0.82, 0.25), hb * 0.55)
 			t.mat.albedo_color = t.mat.albedo_color.lerp(pcol, pk * 0.85)
-			t.mat.albedo_color.a = (0.07 + (0.26 + 0.42 * heat) * f) * (1.0 + 0.6 * hb) * (1.0 + pk * 0.8)
+				# Estela visible siempre (v6): alfa base 0,28 en vez de 0,07,
+			# para que la trayectoria se siga también en peloteos normales.
+			t.mat.albedo_color.a = (0.28 + (0.26 + 0.42 * heat) * f) * (1.0 + 0.6 * hb) * (1.0 + pk * 0.8)
 			t.mat.emission = t.mat.albedo_color
 			t.mat.emission_energy_multiplier = 0.3 + 0.7 * heat + 0.5 * hb + pk * 1.2
 			var tsc: float = (0.25 + 0.75 * f) * (1.0 + (0.35 * heat + 0.15 * hb) * f)
@@ -1333,7 +1353,12 @@ func _physics_process(dt: float) -> void :
 				sk.mat.albedo_color.a = clampf(sk.life / sk.max, 0.0, 1.0) * 0.7
 
 	_closeup_delay = maxf(0.0, _closeup_delay - dt)
-	var closeup: bool = (sim.state == "point" or sim.state == "over") and _point_winner >= 0 and _point_winner <= 1 and (_closeup_ok or sim.state == "over") and _closeup_delay <= 0.0
+	# En modo VT el primer plano solo sale al final de set/partido (o al
+	# acabar el partido): en un punto de juego normal la cámara se queda
+	# fija. En modo cinematográfico se conserva el criterio anterior
+	# (JUEGO/SET/PARTIDO).
+	var _cu_ok: bool = _vt_closeup_ok if _vt_active() else _closeup_ok
+	var closeup: bool = (sim.state == "point" or sim.state == "over") and _point_winner >= 0 and _point_winner <= 1 and (_cu_ok or sim.state == "over") and _closeup_delay <= 0.0
 	for ri in rigs.size():
 		rigs[ri].closeup_hold = closeup and ri == _point_winner
 	var goal_pos: Vector3
@@ -1375,15 +1400,21 @@ func _physics_process(dt: float) -> void :
 
 
 		var cc: Dictionary = camera_pose(cam_mode, sim.pl[0].near)
-		var target_x: float = clampf(sim.ball.x * 0.06 + sim.pl[0].x * 0.04, -0.6, 0.6) if cam_mode == 1 else clampf(sim.ball.x * 0.35 + sim.pl[0].x * 0.15, -2.6, 2.6)
+		# En modo VT la cámara no panea: pose fija en el centro, con la
+		# pista entera y los dos jugadores siempre en pantalla.
+		var target_x: float = 0.0
+		var look_x: float = 0.0
+		if not _vt_active():
+			target_x = clampf(sim.ball.x * 0.06 + sim.pl[0].x * 0.04, -0.6, 0.6) if cam_mode == 1 else clampf(sim.ball.x * 0.35 + sim.pl[0].x * 0.15, -2.6, 2.6)
+			look_x = sim.ball.x * (0.025 if cam_mode == 1 else 0.2)
 		goal_pos = Vector3(target_x, cc["pos"].y, cc["pos"].z)
 		goal_fov = cc["fov"]
-		goal_look = Vector3(sim.ball.x * (0.025 if cam_mode == 1 else 0.2), cc["look_y"], NZ)
+		goal_look = Vector3(look_x, cc["look_y"], NZ)
 
 
 
 		var push: float = cam_push(_hot_level(), sim.state)
-		if push > 0.0 and cam_mode != 1:
+		if push > 0.0 and cam_mode != 1 and not _vt_active():
 			goal_pos = goal_pos.lerp(Vector3(goal_pos.x, goal_pos.y - 0.18, NZ), 0.06 * push)
 			goal_fov -= 2.5 * push
 	# Al cambiar de lado, corte directo al nuevo extremo: el barrido interpolado
@@ -2117,6 +2148,9 @@ func drain_events() -> void :
 						mk.m.visible = false
 				_point_winner = ev.get("w", -1)
 				_closeup_ok = ev.txt in ["JUEGO", "SET", "PARTIDO"]
+				# En modo VT el primer plano (y la repetición) solo salen
+				# al final de set/partido, no en un juego normal.
+				_vt_closeup_ok = ev.txt in ["SET", "PARTIDO"]
 				if _closeup_ok:
 					ball_mesh.visible = false
 					var _cw = sim.pl[ev.w]
@@ -2223,7 +2257,12 @@ func drain_events() -> void :
 					hud.show_banner("PUNTO  " + pn, sub, bcol, false)
 					banner_dur = 1.5
 					banner_t = banner_dur
-				if (not demo or replay_test) and not sim.match_over and sim.rally_hits >= 6 and (point_hot >= 1 or sim.rally_hits >= 12):
+				# En modo VT no hay repetición automática tras un punto
+				# normal: solo al final de set/partido (o en el harness
+				# de tests, con replay_test). En modo cinematográfico
+				# se conserva el criterio anterior.
+				var _vt_replay_ok: bool = not _vt_active() or replay_test or ev.txt in ["SET", "PARTIDO"]
+				if (not demo or replay_test) and not sim.match_over and sim.rally_hits >= 6 and (point_hot >= 1 or sim.rally_hits >= 12) and _vt_replay_ok:
 					replay_pending = true
 				if _closeup_ok:
 					hud.hide_play_feedback()
