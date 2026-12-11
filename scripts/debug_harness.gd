@@ -1608,19 +1608,31 @@ func _faulttest_harness(args: Array) -> void :
 	sim.surface = "grass"
 	sim.start_point()
 	var dt: float = 1.0 / 60.0
+	# 1) Fuera de verde es falta: esperar a poder lanzar (0.4 s), lanzar y
+	# pulsar enseguida (toss_t ~0.03, q ~0) -> primera falta, segundo saque.
+	for i in 30:
+		sim.update(dt)
+		sim.events.clear()
 	sim.inp.hit = true
 	sim.update(dt)
-	for i in 90:
+	sim.inp.hit = true
+	sim.update(dt)
+	for i in 30:
 		sim.update(dt)
 		sim.events.clear()
 	var ok1: bool = sim.M.pts == [0, 0] and sim.serve_fault == 1 and sim.state == "serve"
+	# 2) Segundo saque: esperar a poder lanzar, lanzar y pulsar en verde
+	# (toss_t > 0.46, q >= 0.88) -> saque, sin doble falta.
+	for i in 30:
+		sim.update(dt)
+		sim.events.clear()
 	sim.inp.hit = true
 	sim.update(dt)
 	var saw_serve: = false
 	var bad_df: = false
-	for i in 40:
+	for i in 60:
 		sim.update(dt)
-		if sim.serve_stage == "toss" and sim.ball.toss_t > 0.42:
+		if sim.serve_stage == "toss" and sim.ball.toss_t > 0.46:
 			sim.inp.hit = true
 		for ev in sim.events:
 			if ev.t == "serve":
@@ -2175,6 +2187,10 @@ func _audit169_harness(args: Array) -> void :
 	await _grab(out + "/a1_toss.png")
 	t0 = Time.get_ticks_msec()
 	while sim.serve_stage != "hit" and Time.get_ticks_msec() - t0 < 4000:
+		# Solo se saca en verde (medidor de potencia): pulsar al entrar
+		# en la zona verde, si no el lanzamiento acaba en falta.
+		if sim.serve_stage == "toss" and sim.ball.toss_t >= 0.46:
+			sim.inp.hit = true
 		await get_tree().process_frame
 	t0 = Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t0 < 120:

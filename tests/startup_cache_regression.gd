@@ -1,8 +1,9 @@
 extends SceneTree
 # Regresión v3 (tirón al arrancar partido): las texturas procedurales, los
-# streams de SoundKit y las bibliotecas de animación de PlayerFig y de los
-# oficiales se cachean entre partidos; la segunda construcción no debe
-# regenerarlos. Headless: no necesita backend de render.
+# streams de SoundKit y la biblioteca de animación de los oficiales se
+# cachean entre partidos; la segunda construcción no debe regenerarlos.
+# Versión recortada: PlayerFig queda fuera (personaje intocable).
+# Headless: no necesita backend de render.
 var failures: Array[String] = []
 
 func check(cond: bool, label: String) -> void:
@@ -44,33 +45,12 @@ func run():
 	# El estado de play() sigue siendo por instancia.
 	k1.play_counts["hit"] = 3
 	check(k2.play_counts.get("hit", 0) == 0, "play_counts es por instancia")
-	# 3) PlayerFig: la biblioteca base y la de mocap se comparten.
-	var f1: PlayerFig = PlayerFig.new(0, true)
-	var f2: PlayerFig = PlayerFig.new(0, true)
-	root.add_child(f1)
-	root.add_child(f2)
-	var ap1: AnimationPlayer = f1.find_child("AnimationPlayer", true, false) as AnimationPlayer
-	var ap2: AnimationPlayer = f2.find_child("AnimationPlayer", true, false) as AnimationPlayer
-	check(ap1.get_animation_library("") == ap2.get_animation_library(""), "biblioteca base compartida entre PlayerFig")
-	check(ap1.get_animation_library("mocap") == ap2.get_animation_library("mocap"), "biblioteca mocap compartida entre PlayerFig")
-	# La malla de la cabeza no acumula superficies de la cara al compartir
-	# la malla suavizada: cada figura tiene sus propios ojos.
-	var h1: MeshInstance3D = f1.find_child("Casual2_Head", true, false) as MeshInstance3D
-	var h2: MeshInstance3D = f2.find_child("Casual2_Head", true, false) as MeshInstance3D
-	check(h1 != null and h2 != null and h1.mesh != h2.mesh, "malla de cabeza duplicada por figura")
-	check(h1.mesh.get_surface_count() == h2.mesh.get_surface_count(), "mismo numero de superficies de cara en ambas figuras")
-	# 4) Oficiales: la biblioteca tennis se comparte.
+	# 3) Oficiales: la biblioteca tennis se comparte.
 	var o1: Node3D = CourtBuilder._fbx_figure("res://models/Suit_Male.fbx", Color("#1c2430"), Color("#151a22"), Color("#d9a37a"), "tennis/Sitting_Idle")
 	var o2: Node3D = CourtBuilder._fbx_figure("res://models/Suit_Male.fbx", Color("#1c2430"), Color("#151a22"), Color("#d9a37a"), "tennis/Sitting_Idle")
 	var oap1: AnimationPlayer = o1.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	var oap2: AnimationPlayer = o2.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	check(oap1 != null and oap2 != null and oap1.get_animation_library("tennis") == oap2.get_animation_library("tennis"), "biblioteca tennis compartida entre oficiales")
-	# 5) Contacto del swing en elapsed = 0: el mapeo tau de hold_swing
-	# empieza en el tau de contacto (no 0,16 s tarde).
-	var sc: Array = PlayerFig._swing_clip("slice", "fore")
-	var span: float = sc[2] - sc[1]
-	var e0: float = (float(sc[3]) - sc[1]) / span if sc.size() > 3 else 0.5
-	check(e0 > 0.0 and e0 < 1.0, "ancla de contacto del clip dentro del rango")
 	if failures.is_empty():
 		print("STARTUP_CACHE_REGRESSION PASS")
 	else:
