@@ -53,6 +53,20 @@ func run():
 	assert(MatchView.msaa_for_quality(1) == Viewport.MSAA_DISABLED)
 	assert(MatchView.msaa_for_quality(2) == Viewport.MSAA_2X)
 	print("PASS calidad: low_power en Baja/Media, MSAA solo en Alta")
+	# Escala de render 3D por calidad (bilineal: FSR solo existe en
+	# Forward+ y el proyecto usa gl_compatibility en web). Alta = 1.0,
+	# el comportamiento de antes; el HUD 2D no se escala.
+	assert(is_equal_approx(MatchView.render_scale_for_quality(0), 0.7))
+	assert(is_equal_approx(MatchView.render_scale_for_quality(1), 0.85))
+	assert(is_equal_approx(MatchView.render_scale_for_quality(2), 1.0))
+	assert(is_equal_approx(MatchView.render_scale_for_quality(99), 1.0))
+	assert(is_equal_approx(MatchView.render_scale_for_quality(-1), 0.7))
+	for q in [0, 1, 2]:
+		MatchView.apply_render_scale(root, q)
+		assert(root.scaling_3d_mode == Viewport.SCALING_3D_MODE_BILINEAR)
+		assert(is_equal_approx(root.scaling_3d_scale, MatchView.render_scale_for_quality(q)))
+	MatchView.apply_render_scale(root, 2)
+	print("PASS calidad: escala de render 0.7 / 0.85 / 1.0 bilineal con clamp")
 	for q in [0, 1, 2]:
 		var day: Node = CourtBuilder.build("clay", 0, q)
 		root.add_child(day)

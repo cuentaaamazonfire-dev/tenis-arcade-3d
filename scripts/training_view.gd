@@ -72,9 +72,15 @@ func _mat(c: Color) -> StandardMaterial3D:
 	m.roughness = 0.55
 	return m
 
+# setup() se llama antes de add_child, así que la escala de render se
+# aplica en _ready, cuando ya hay viewport.
+func _ready() -> void :
+	MatchView.apply_render_scale(get_viewport(), int(get_meta("quality", 2)))
+
 func setup(cfg: Dictionary) -> void :
 	mode = String(cfg.get("mode", "cans"))
 	var q: int = clampi(int(cfg.get("quality", 2)), 0, 2)
+	set_meta("quality", q)
 	add_child(CourtBuilder.build(cfg.get("surface", "grass"), true, q))
 	crowd = CrowdFX.new()
 	add_child(crowd)

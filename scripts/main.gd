@@ -226,6 +226,12 @@ func _start_match(cfg: Dictionary) -> void :
 	match_view.quit_to_menu.connect(_to_menu)
 	await get_tree().process_frame
 	if DisplayServer.get_name() != "headless":
+		# Esperar al prewarm de efectos/sonidos (máx. 10 fotogramas):
+		# si el velo se oculta antes, el primer punto compila en caliente.
+		var _pw: = 0
+		while not match_view.prewarm_done and _pw < 10:
+			await get_tree().process_frame
+			_pw += 1
 		await RenderingServer.frame_post_draw
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
