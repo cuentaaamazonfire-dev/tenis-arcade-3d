@@ -72,9 +72,6 @@ class Player extends RefCounted:
 	var wait_serve: = false
 	var prep_t: = 0.0
 	var prep_k: = 0.0
-	# Último golpe rival visto: para anticipar la preparación sin esperar
-	# a que la bola esté cerca (v3).
-	var _prev_hit_id: = -1
 
 	var charge: = 0.0
 	var charging: = false
@@ -1610,7 +1607,9 @@ func step_ball(dt: float) -> void :
 	ball.py = ball.y
 	ball.pz = ball.z
 	ball.trail.append(Vector3(ball.x, ball.y, ball.z))
-	if ball.trail.size() > 9:
+	# Estela larga (v6, estilo Virtua Tennis): 18 puntos en vez de 9,
+	# para que la trayectoria se lea como una línea continua.
+	if ball.trail.size() > 18:
 		ball.trail.pop_front()
 	ball.vy -= g_eff(ball.spin) * dt
 	if MAGNUS and ball.spin > 0.3 and ball.in_play and not ball.serving:
@@ -2345,14 +2344,18 @@ func human_control(e: Player, dt: float) -> void :
 			elif serve_stage == "toss":
 
 				var _st: = "kick" if want_lob else ("slice" if inp.y < -0.4 else "")
+				# Medidor de potencia estilo Virtua Tennis: la barra se llena
+				# con el lanzamiento y la zona verde ([0.88, 1.0], la misma
+				# que dibuja el medidor) es la única buena. Solo se saca en
+				# verde; fuera de verde es falta de saque (primera -> segundo
+				# saque, segunda -> doble falta; lo gestiona fault()).
 				var _q: float = 1.0 - clamp(absf(ball.toss_t - 0.5) / 0.45, 0.0, 1.0)
-				if _q <= 0.03 or ball.y < 2.75:
-					# Intento de swing sin contacto o dejar caer el lanzamiento = falta.
+				if _q < 0.88:
 					e.swing = 0.3
 					events.append({"t": "swing_miss"})
-					fault("SIN CONTACTO")
+					fault("Fuera de la zona verde")
 				else:
-					do_serve(e, maxf(_q, 0.4), _st)
+					do_serve(e, _q, _st)
 
 		return
 
@@ -2478,16 +2481,6 @@ func update_player(e: Player, dt: float) -> void :
 		var _ptn: float = pdist / maxf(pclose, 5.0)
 		if _ptn < 1.4:
 			_pk_target = clampf(1.0 - _ptn / 1.4, 0.0, 1.0)
-	# Anticipación temprana (v3): al producirse el golpe del rival, el
-	# restador arma la raqueta (~0,5) de inmediato, sin esperar a que la
-	# bola esté a 1,4 s. Con un saque a 160 km/h la bola cruza la pista
-	# en ~0,5 s y antes no le daba tiempo. Solo preparación visual.
-	if state == "play" and ball.in_play and ball.last != e.id and e.swing <= 0.0 and e.want_t <= 0.0:
-		if ball.hit_id != e._prev_hit_id:
-			e._prev_hit_id = ball.hit_id
-			_pk_target = maxf(_pk_target, 0.5)
-	elif ball.last == e.id:
-		e._prev_hit_id = ball.hit_id
 	e.prep_k = lerpf(e.prep_k, _pk_target, minf(1.0, dt * (10.0 if _pk_target > e.prep_k else 6.0)))
 
 	e.cool = max(0.0, e.cool - dt)
@@ -2597,20 +2590,6 @@ func update_player(e: Player, dt: float) -> void :
 		e.tvx *= fat_k
 		e.tvz *= fat_k
 
-
-	# Frenada antes del contacto (v3): con golpe previsto (want_t) y la
-	# bola a menos de ~0,25 s en ventana de golpe, bajar la velocidad
-	# objetivo a ~0,35 para que el jugador plante antes de golpear en vez
-	# de pasar corriendo por encima de la bola. Solo velocidad objetivo
-	# antes del golpe: no toca la física de la bola ni la puntuación.
-	if state == "play" and e.want_t > 0.0 and e.swing <= 0.0 and e.dive_t <= 0.0 and ball.in_play and ball.last != e.id and _incoming(e):
-		var _bd: float = Vector2(ball.x - e.x, ball.z - e.z).length()
-		var _bt: = Vector2(e.x - ball.x, e.z - ball.z)
-		var _bcl: float = (ball.vx * _bt.x + ball.vz * _bt.y) / maxf(_bd, 0.05)
-		var _tta: float = _bd / maxf(_bcl, 5.0)
-		if _tta < 0.25 and _in_hit_win(e, ball.x, ball.y, ball.z, 2.9, 2.5, 2.7):
-			e.tvx *= 0.35
-			e.tvz *= 0.35
 
 	var kvx: = 11.0
 	var kvz: = 11.0

@@ -26,15 +26,18 @@ func run():
    if event.t=="let":found=true
   assert(found)
   print("PASS net let side=",near)
- for timing in [0.2,0.38,0.5,0.75,0.9]:
+ for timing in [0.2,0.4,0.46,0.5,0.54,0.6,0.75,0.9]:
   seed(42117)
   var s=TennisSim.new(false,D,{"speed":7.0,"T":1.0,"err":1.0},"CPU",1)
   s.rut_t=1.8;s.step_ball(0);s.toss_ball()
   while s.ball.toss_t<timing:s.step_ball(1.0/120)
-  var y:float=s.ball.y;s.inp.hit=true;s.human_control(s.pl[0],0.0)
-  if y>=2.75:assert(s.serve_stage=="hit" and s.ball.in_play)
+  # Medidor de potencia (VT3): solo se saca en verde (q >= 0.88); fuera
+  # de verde es falta de saque (primera -> segundo saque), no saque débil.
+  var q:float=1.0-clampf(absf(s.ball.toss_t-0.5)/0.45,0.0,1.0)
+  s.inp.hit=true;s.human_control(s.pl[0],0.0)
+  if q>=0.88:assert(s.serve_stage=="hit" and s.ball.in_play)
   else:assert(s.serve_fault==1 and s.serve_stage=="ready")
-  print("PASS human height window t=",timing," y=",y," stage=",s.serve_stage)
+  print("PASS human green window t=",timing," q=",snappedf(q,0.01)," stage=",s.serve_stage)
  var reach_sim=TennisSim.new(true,D,{"speed":7.0,"T":1.0,"err":1.0},"CPU",1)
  var e=reach_sim.pl[0];e.x=0.0;e.z=0.0
  assert(reach_sim._physical_contact_ok(e,0.5,1.2,0.8))
