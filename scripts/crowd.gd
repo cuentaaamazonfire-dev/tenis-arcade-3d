@@ -258,12 +258,22 @@ func build(density: float = 1.0) -> void :
 			mmc.set_instance_transform(i, zero_t)
 	CourtBuilder.merge_static_boxes(self)
 
+# Reparto uniforme de asientos para una densidad dada: la persona número
+# counter (desde 1) se queda si al pasar de counter-1 a counter el total
+# esperado cruza un entero. Con 0.5 alterna queda/salta (antes el patrón
+# %4 dejaba pares de huecos seguidos en BAJA) y con 0.75 salta 1 de cada 4,
+# siempre con el mismo número de personas que la fracción pedida.
+static func density_keeps(counter: int, density: float) -> bool:
+	if density >= 1.0:
+		return true
+	return floorf(float(counter) * density) > floorf(float(counter - 1) * density)
+
 func _add_person(p0: Vector3, rot: Basis, r: int, c: int, org: Vector3, rng: RandomNumberGenerator, extra: bool = false) -> void :
 	# Densidad: con density < 1.0 se salta una fracción determinista de
 	# personas (p. ej. 1 de cada 2 con 0.5) antes de tocar ningún array, así
 	# que todos los arrays paralelos siguen alineados.
 	_person_counter += 1
-	if density < 1.0 and float(_person_counter % 4) / 4.0 >= density:
+	if not density_keeps(_person_counter, density):
 		return
 	var p: Vector3 = p0
 	p.x += rng.randf_range(-0.16, 0.16)
