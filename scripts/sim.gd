@@ -1610,7 +1610,9 @@ func step_ball(dt: float) -> void :
 	ball.py = ball.y
 	ball.pz = ball.z
 	ball.trail.append(Vector3(ball.x, ball.y, ball.z))
-	if ball.trail.size() > 9:
+	# Estela larga (v6, estilo Virtua Tennis): 18 puntos en vez de 9,
+	# para que la trayectoria se lea como una línea continua.
+	if ball.trail.size() > 18:
 		ball.trail.pop_front()
 	ball.vy -= g_eff(ball.spin) * dt
 	if MAGNUS and ball.spin > 0.3 and ball.in_play and not ball.serving:
