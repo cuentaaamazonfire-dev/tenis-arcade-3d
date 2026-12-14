@@ -30,6 +30,7 @@ var replay_t: = 0.0
 var serve_meter: Control
 var serve_needle: ColorRect
 var serve_fill: ColorRect
+var serve_status: Label
 var serve_lock_t: = 0.0
 var speed_t: = 0.0
 var rs_panel: PanelContainer
@@ -302,19 +303,14 @@ func _ready() -> void :
 	mbg.position = Vector2(-2, -3)
 	serve_meter.add_child(mbg)
 
-	var zones = [
-		[0.0, 0.45, Color("#c33c3c")], 
-		[0.45, 0.7, Color("#e0a53c")], 
-		[0.7, 0.88, Color("#d8d24a")], 
-		[0.88, 1.0, Color("#49d96b")], 
-	]
-	for z in zones:
-		var r: = ColorRect.new()
-		r.color = z[2]
-		r.color.a = 0.75
-		r.size = Vector2(10, 180.0 * (z[1] - z[0]))
-		r.position = Vector2(0, 180.0 * (1.0 - z[1]))
-		serve_meter.add_child(r)
+	var track: = ColorRect.new()
+	track.color = Color("#334260")
+	track.size = Vector2(10, 180)
+	serve_meter.add_child(track)
+	var max_zone: = ColorRect.new()
+	max_zone.color = Color("#256238")
+	max_zone.size = Vector2(10, 180.0 * (1.0 - MatchView.SERVE_PERFECT_Q))
+	serve_meter.add_child(max_zone)
 	serve_fill = ColorRect.new()
 	serve_fill.color = Color(1, 1, 1, 0.25)
 	serve_fill.size = Vector2(10, 0)
@@ -326,13 +322,24 @@ func _ready() -> void :
 	serve_needle.position = Vector2(-2, -1)
 	serve_meter.add_child(serve_needle)
 	mlab = Label.new()
-	mlab.text = "SAQUE"
-	mlab.position = Vector2(-8, -26)
-	mlab.add_theme_font_size_override("font_size", 11)
+	mlab.text = "POTENCIA"
+	mlab.position = Vector2(-124, -25)
+	mlab.size.x = 134
+	mlab.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	mlab.add_theme_font_size_override("font_size", 12)
 	mlab.add_theme_color_override("font_color", Color.WHITE)
-	mlab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
-	mlab.add_theme_constant_override("outline_size", 4)
+	mlab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	mlab.add_theme_constant_override("outline_size", 5)
 	serve_meter.add_child(mlab)
+
+	serve_status = Label.new()
+	serve_status.position = Vector2(-124, 188)
+	serve_status.size.x = 134
+	serve_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	serve_status.add_theme_font_size_override("font_size", 15)
+	serve_status.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.95))
+	serve_status.add_theme_constant_override("outline_size", 6)
+	serve_meter.add_child(serve_status)
 
 
 
@@ -642,11 +649,7 @@ func popup(txt: String, wp: Vector3, color: Color) -> void :
 
 var mlab: Label
 
-func set_meter_label(t: String) -> void :
-	if mlab != null:
-		mlab.text = t
-
-func serve_meter_update(p: float) -> void :
+func serve_meter_update(p: float, contact: bool, tossing: bool) -> void :
 	if serve_meter == null:
 		return
 	serve_meter.visible = true
@@ -654,8 +657,14 @@ func serve_meter_update(p: float) -> void :
 	serve_fill.size.y = 180.0 * p
 	serve_fill.position.y = 180.0 * (1.0 - p)
 	serve_needle.position.y = 180.0 * (1.0 - p) - 1.0
-
-	serve_needle.color = Color("#49d96b") if p >= 0.88 else (Color("#ffd23f") if p > 0.45 else Color("#ff6b6b"))
+	# Solo se saca en la zona verde (MAX); fuera es falta, así que no hay
+	# estado amarillo de "golpea": ESPERA hasta entrar en verde.
+	var perfect: bool = contact and p >= MatchView.SERVE_PERFECT_Q
+	var col: Color = Color("#71ef96") if perfect else Color("#c3cee3")
+	serve_needle.color = col
+	serve_fill.color = Color(col, 0.5)
+	serve_status.text = "MAX" if perfect else ("ESPERA" if tossing else "LANZA")
+	serve_status.add_theme_color_override("font_color", col)
 
 func serve_meter_hide() -> void :
 	if serve_meter != null:

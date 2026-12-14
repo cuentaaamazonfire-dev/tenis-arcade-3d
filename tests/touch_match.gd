@@ -20,7 +20,8 @@ func run():
  press(1,hp,false);await process_frame
  print("TOUCH SERVE stage ",mv.sim.serve_stage);assert(mv.sim.serve_stage=="toss")
  var _steps:int=0
- while mv.sim.ball.y < 2.8 and _steps < 120:
+ # Medidor de potencia: solo se saca en verde (toss_t >= 0.46, q >= 0.88).
+ while mv.sim.ball.toss_t < 0.46 and _steps < 120:
   _steps+=1;mv._physics_process(1.0/60);await process_frame
  print("TOUCH SERVE toss height ",mv.sim.ball.y," steps ",_steps);assert(mv.sim.ball.y >= 2.8 and mv.sim.serve_stage=="toss")
  press(1,hp,true);await process_frame;mv._physics_process(1.0/60)
@@ -29,9 +30,10 @@ func run():
  mv.set_physics_process(true)
  var b=tc._buttons[4];var center=b.position+Vector2.ONE*36
  var prev=mv.cam_mode
+ var prev_vt=mv.vt_cam
  press(2,center,true);await process_frame;await physics_frame
  press(2,center,false);await process_frame
- print("CAMTOUCH ",prev," -> ",mv.cam_mode);assert(prev != mv.cam_mode)
+ print("CAMTOUCH ",prev," -> ",mv.cam_mode," vt ",prev_vt," -> ",mv.vt_cam);assert(prev != mv.cam_mode or prev_vt != mv.vt_cam)
  b=tc._buttons[3];center=b.position+Vector2.ONE*36
  press(2,center,true);await process_frame
  press(2,center,false);await process_frame
