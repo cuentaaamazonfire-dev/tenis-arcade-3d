@@ -72,9 +72,6 @@ class Player extends RefCounted:
 	var wait_serve: = false
 	var prep_t: = 0.0
 	var prep_k: = 0.0
-	# Último golpe rival visto: para anticipar la preparación sin esperar
-	# a que la bola esté cerca (v3).
-	var _prev_hit_id: = -1
 
 	var charge: = 0.0
 	var charging: = false
@@ -86,6 +83,7 @@ class Player extends RefCounted:
 	var buffered_drop_t: = 0.0
 
 	var hit_side: = "fore"
+	var contact_y: = 1.0  # altura del ultimo contacto, para la pose (volea baja)
 
 
 	var split_t: = 0.0
@@ -684,6 +682,7 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 		ball.serving = false
 		serve_stage = "rally"
 	var in_spd: = Vector3(ball.vx, ball.vy, ball.vz).length()
+	var contact_h: float = ball.y  # antes de que launch() reescriba ball.y
 	var stretch: = maxf(0.0, dx - 0.8) + maxf(0.0, dz - 0.8)
 
 
@@ -693,6 +692,11 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 
 
 	if ball.bounces == 0 and not serve_unreturned and absf(e.z - NZ) < 6.2 and ball.y > 0.8 and kind != "lob" and kind != "toplob" and kind != "drop":
+		kind = "volley"
+	# Volea baja del jugador: pegado a la red, una bola sin botar por debajo
+	# de 0.8 tambien es volea (antes salia como drive con swing completo).
+	# Solo humano: la IA rival no cambia.
+	if not ai and not demo and e.id == 0 and ball.bounces == 0 and not serve_unreturned and absf(e.z - NZ) < 3.2 and ball.y > 0.3 and ball.y <= 0.8 and kind in ["drive", "slice"]:
 		kind = "volley"
 	if not ai and e.id == 0 and e.dive_t > 0.0 and (kind == "lob" or kind == "toplob"):
 		kind = "drive"
@@ -926,6 +930,8 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 	ball.serving = false
 	ball.in_play = true
 	ball.hit_id += 1
+	# La estela solo dibuja posiciones del golpe que acaba de salir.
+	ball.trail.clear()
 	if time - last_rally_time > 0.15:
 		rally_hits += 1
 		last_rally_time = time
@@ -943,6 +949,13 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 			var rl: float = e.plant_dir * (0.08 + clampf((e.speed - 2.5) / 4.5, 0.0, 1.0) * 0.1)
 			e.recov_lean = clampf(e.recov_lean + rl, -0.26, 0.26)
 	e.kind = kind
+	e.contact_y = contact_h
+	# Paso adelante al volear (jugador): transferencia de peso hacia la red,
+	# como en Virtua Tennis. Sin impulso si ya esta pegado a la red.
+	if not ai and not demo and e.id == 0 and kind == "volley" and absf(e.z - NZ) > 1.2:
+		var _net_dir: float = 1.0 if e.near else -1.0
+		e.vz = clampf(e.vz + _net_dir * 1.6, -3.2, 3.2)
+		e.plant_t = maxf(e.plant_t, 0.3)
 
 
 	e.hit_side = "fore" if ((ball.x < e.x) == e.near) else "back"
@@ -1417,6 +1430,8 @@ func do_serve(e: Player, q: float, stype: String = "") -> void :
 	ball.toss = false
 	ball.serving = true
 	ball.hit_id += 1
+	# La estela solo dibuja posiciones del golpe que acaba de salir.
+	ball.trail.clear()
 	e.swing = 0.24 if e.id == 0 else 0.24
 	e.kind = "serve"
 	ball.kind = "serve"
@@ -1610,7 +1625,9 @@ func step_ball(dt: float) -> void :
 	ball.py = ball.y
 	ball.pz = ball.z
 	ball.trail.append(Vector3(ball.x, ball.y, ball.z))
-	if ball.trail.size() > 9:
+	# Estela larga (v6, estilo Virtua Tennis): 18 puntos en vez de 9,
+	# para que la trayectoria se lea como una línea continua.
+	if ball.trail.size() > 18:
 		ball.trail.pop_front()
 	ball.vy -= g_eff(ball.spin) * dt
 	if MAGNUS and ball.spin > 0.3 and ball.in_play and not ball.serving:
@@ -1833,7 +1850,7 @@ func predict(e: Player) -> Vector3:
 	return Vector3(bx, by, bz)
 
 
-func predict_bounce() -> Dictionary:
+func predict_bounce(contact_marker: bool = false) -> Dictionary:
 	var r: = {"ok": false, "x": 0.0, "z": 0.0, "t": 0.0}
 	if not ball.in_play:
 		return r
@@ -1843,7 +1860,9 @@ func predict_bounce() -> Dictionary:
 	var bvx: = ball.vx
 	var bvy: = ball.vy
 	var bvz: = ball.vz
-	var dt: = 0.02
+	# La marca visual sigue los mismos subpasos que la bola real.
+	# Las llamadas de jugabilidad conservan su cálculo histórico.
+	var dt: = (_physics_dt * 0.5 if _physics_dt > 0.0 else 1.0 / 120.0) if contact_marker else 0.02
 	var t: = 0.0
 	for i in 220:
 		var _px: float = bx
@@ -1855,10 +1874,16 @@ func predict_bounce() -> Dictionary:
 			bvy += minf(MAG_LIFT * ball.spin * _hsp, 0.45 * G) * dt
 			bvx *= 1.0 - MAG_DRAG * dt
 			bvz *= 1.0 - MAG_DRAG * dt
+		if contact_marker and ball.bounces == 0:
+			bvx += ball.curve * dt
 		bx += bvx * dt
 		by += bvy * dt
 		bz += bvz * dt
 		t += dt
+		# Un roce puede cambiar aleatoriamente el rumbo. No mostramos una
+		# predicción de bote hasta que la bola haya pasado la red de verdad.
+		if contact_marker and (_pz - NZ) * (bz - NZ) < 0.0 and by < NET_H + 0.08:
+			return r
 		if by <= BR and bvy < 0:
 			r.ok = true
 			if demo:
@@ -2255,13 +2280,23 @@ func human_control(e: Player, dt: float) -> void :
 	e.wait_serve = state == "serve" and M.server != e.id
 	var strike_ok: bool = state == "play" or (state == "serve" and serve_unreturned and M.server != e.id)
 	if state == "play" and ball.last == e.id and not e.charging and e.swing <= 0.0 and e.want_t <= 0.0 and e.getup_t <= 0.0 and e.dive_t <= 0.0 and Vector2(inp.x, inp.y).length() < 0.25:
-		var rx: float = clampf(ball.x * 0.15, -0.8, 0.8)
-		var rdx: float = rx - e.x
-		if absf(rdx) > 0.12:
-			e.tvx = signf(rdx) * minf(PS.speed * 0.55 * smv, absf(rdx) * 3.0)
+		if absf(e.z - NZ) < 4.5:
+			# Recuperacion al centro de la red tras volear: sin input, vuelve
+			# a cubrir el centro a unos 2.2 m de la red, siguiendo la bola.
+			var nrx: float = clampf(ball.x * 0.35, -1.6, 1.6)
+			var nrz: float = NZ - 2.2 if e.near else NZ + 2.2
+			var ndx: float = nrx - e.x
+			var ndz: float = nrz - e.z
+			e.tvx = signf(ndx) * minf(PS.speed * 0.55 * smv, absf(ndx) * 3.0) if absf(ndx) > 0.12 else 0.0
+			e.tvz = signf(ndz) * minf(PS.speed * 0.55 * smv, absf(ndz) * 3.0) if absf(ndz) > 0.12 else 0.0
 		else:
-			e.tvx = 0.0
-		e.tvz = 0.0
+			var rx: float = clampf(ball.x * 0.15, -0.8, 0.8)
+			var rdx: float = rx - e.x
+			if absf(rdx) > 0.12:
+				e.tvx = signf(rdx) * minf(PS.speed * 0.55 * smv, absf(rdx) * 3.0)
+			else:
+				e.tvx = 0.0
+			e.tvz = 0.0
 
 
 	if e.dive_t <= 0.0 and e.dive_cool <= 0.0 and e.swing <= 0.0 and state == "play" and ball.in_play and ball.last != e.id and _incoming(e) and e.speed > 5.0:
@@ -2478,16 +2513,6 @@ func update_player(e: Player, dt: float) -> void :
 		var _ptn: float = pdist / maxf(pclose, 5.0)
 		if _ptn < 1.4:
 			_pk_target = clampf(1.0 - _ptn / 1.4, 0.0, 1.0)
-	# Anticipación temprana (v3): al producirse el golpe del rival, el
-	# restador arma la raqueta (~0,5) de inmediato, sin esperar a que la
-	# bola esté a 1,4 s. Con un saque a 160 km/h la bola cruza la pista
-	# en ~0,5 s y antes no le daba tiempo. Solo preparación visual.
-	if state == "play" and ball.in_play and ball.last != e.id and e.swing <= 0.0 and e.want_t <= 0.0:
-		if ball.hit_id != e._prev_hit_id:
-			e._prev_hit_id = ball.hit_id
-			_pk_target = maxf(_pk_target, 0.5)
-	elif ball.last == e.id:
-		e._prev_hit_id = ball.hit_id
 	e.prep_k = lerpf(e.prep_k, _pk_target, minf(1.0, dt * (10.0 if _pk_target > e.prep_k else 6.0)))
 
 	e.cool = max(0.0, e.cool - dt)
@@ -2597,20 +2622,6 @@ func update_player(e: Player, dt: float) -> void :
 		e.tvx *= fat_k
 		e.tvz *= fat_k
 
-
-	# Frenada antes del contacto (v3): con golpe previsto (want_t) y la
-	# bola a menos de ~0,25 s en ventana de golpe, bajar la velocidad
-	# objetivo a ~0,35 para que el jugador plante antes de golpear en vez
-	# de pasar corriendo por encima de la bola. Solo velocidad objetivo
-	# antes del golpe: no toca la física de la bola ni la puntuación.
-	if state == "play" and e.want_t > 0.0 and e.swing <= 0.0 and e.dive_t <= 0.0 and ball.in_play and ball.last != e.id and _incoming(e):
-		var _bd: float = Vector2(ball.x - e.x, ball.z - e.z).length()
-		var _bt: = Vector2(e.x - ball.x, e.z - ball.z)
-		var _bcl: float = (ball.vx * _bt.x + ball.vz * _bt.y) / maxf(_bd, 0.05)
-		var _tta: float = _bd / maxf(_bcl, 5.0)
-		if _tta < 0.25 and _in_hit_win(e, ball.x, ball.y, ball.z, 2.9, 2.5, 2.7):
-			e.tvx *= 0.35
-			e.tvz *= 0.35
 
 	var kvx: = 11.0
 	var kvz: = 11.0
