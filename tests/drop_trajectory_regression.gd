@@ -1,6 +1,7 @@
 extends SceneTree
 # Mirror selection and integrate the real flight. No rival, no aim error.
-# The 4m short-ball bound covers the existing drop depth (d=0.1), not a new target.
+# Botón DEJADA: dejada dentro de la línea de saque (corta, <4m de la red) y
+# cortado desde el fondo (zdist=1.5: profundo, >4m de la red, dentro).
 class ProbeSim extends TennisSim:
 	var target := Vector2.ZERO
 	var raw := Vector3.ZERO
@@ -54,7 +55,12 @@ func run():
 									if ok:landed+=1
 									maxerr=maxf(maxerr,err)
 									cases.append({"apex":apex,"flight_s":flight_time,"hz":hz,"x":lateral,"side":side,"zdist":zdist,"y":y,"bn":bn,"selected":selected,"kind":b.kind,"seed":sd,"target":[s.target.x,s.target.y],"bounce":[b.x,b.z],"error":err,"speed":v.length(),"raw_speed":s.raw.length(),"net_y":cross_y,"in":ok,"near_net":absf(b.z-s.NZ)<4.0})
-									if not ok or selected!="drop" or b.kind!="drop" or absf(b.z-s.NZ)>=4.0 or err>0.65:
+									var expected="slice" if zdist<5.485 else "drop"
+									var depth_ok=absf(b.z-s.NZ)>4.0 if expected=="slice" else absf(b.z-s.NZ)<4.0
+									# El bote se registra a altura BR: en el cortado rápido
+									# eso adelanta el punto ~1m respecto al objetivo.
+									var err_max=1.15 if expected=="slice" else 0.65
+									if not ok or selected!=expected or b.kind!=expected or not depth_ok or err>err_max:
 										errors.append(cases[-1])
 									n+=1
 	print("DROP_REGRESSION n=",n," legal_short=",landed," max_error_m=",maxerr," failures=",errors)
