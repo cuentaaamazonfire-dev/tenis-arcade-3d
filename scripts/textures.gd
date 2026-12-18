@@ -26,6 +26,29 @@ const BASES_REALES: = {
 }
 static var _base_cache: = {}
 static var _mapas_cache: = {}
+# Caché de texturas generadas por partido. court_texture / ground_texture /
+# sky_panorama son deterministas (semilla fija) y se regeneraban píxel a
+# píxel en cada partido, en el hilo principal y sin hilos en web: ese era el
+# tirón al empezar. La clave es superficie + día/noche, así que cambiar de
+# superficie o de hora sigue regenerando solo lo necesario. Las texturas se
+# comparten entre materiales solo como lectura, nunca se mutan.
+static var _court_cache: = {}
+static var _ground_cache: = {}
+static var _surface_maps_cache: = {}
+static var _sky_cache: Texture2D = null
+static var _night_sky_cache: Texture2D = null
+# Texturas pequeñas deterministas (semilla fija) que se regeneraban en cada
+# partido, igual que pasaba con la pista en v1: tier (1536x384, ~768
+# figuritas), net, glow, shadow, ring, ball, string y crowd. Se comparten
+# solo como lectura, nunca se mutan.
+static var _tier_cache: Texture2D = null
+static var _net_cache: Texture2D = null
+static var _glow_cache: Texture2D = null
+static var _shadow_cache: Texture2D = null
+static var _ring_cache: Texture2D = null
+static var _ball_cache: Texture2D = null
+static var _string_cache: Texture2D = null
+static var _crowd_cache: Texture2D = null
 
 static func _base_real(surface: String) -> Array:
 	if _base_cache.has(surface):
@@ -93,11 +116,21 @@ static func _mapas_reales(surface: String) -> Array:
 	_mapas_cache[surface] = [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
 	return _mapas_cache[surface]
 
+static var _hdr_cache: Texture2D = null
+
 static func cielo_dia() -> Texture2D:
-	return load("res://assets/art/dia_despejado.hdr")
+	# El HDR (2 MB) se cargaba en cada partido: load() lo libera si nadie
+	# guarda la referencia, igual que pasaba con tennis_anims.tres.
+	if _hdr_cache != null:
+		return _hdr_cache
+	_hdr_cache = load("res://assets/art/dia_despejado.hdr")
+	return _hdr_cache
 
 
 static func court_texture(surface: String, night: bool = false) -> ImageTexture:
+	var cache_key: String = surface + ("_noche" if night else "_dia")
+	if _court_cache.has(cache_key):
+		return _court_cache[cache_key]
 	var T: Dictionary = NIGHT_THEMES[surface] if night and NIGHT_THEMES.has(surface) else THEMES[surface]
 	var w: = 1024
 	var h: = 2048
@@ -283,12 +316,17 @@ static func court_texture(surface: String, night: bool = false) -> ImageTexture:
 		if wx >= 0 and wx < w and wy >= 0 and wy < h:
 			img.set_pixel(wx, wy, img.get_pixel(wx, wy).lerp(wear_col, rng.randf_range(0.25, 0.6)))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var court_tex: ImageTexture = ImageTexture.create_from_image(img)
+	_court_cache[cache_key] = court_tex
+	return court_tex
 
 static func surface_maps(surface: String) -> Array:
+	if _surface_maps_cache.has(surface):
+		return _surface_maps_cache[surface]
 	if BASES_REALES.has(surface):
 		var reales: = _mapas_reales(surface)
 		if reales.size() == 2:
+			_surface_maps_cache[surface] = reales
 			return reales
 	var w: = 128
 	var h: = 256
@@ -320,7 +358,9 @@ static func surface_maps(surface: String) -> Array:
 			rimg.set_pixel(x, y, Color(rough, rough, rough))
 	nimg.generate_mipmaps()
 	rimg.generate_mipmaps()
-	return [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
+	var fallback_maps: Array = [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
+	_surface_maps_cache[surface] = fallback_maps
+	return fallback_maps
 
 static func _hash2(x: int, y: int) -> float:
 	var n: int = x * 374761393 + y * 668265263
@@ -341,6 +381,9 @@ static func _vnoise(x: float, y: float) -> float:
 	return lerpf(lerpf(a, b, u), lerpf(c, d, u), v)
 
 static func ground_texture(surface: String, night: bool = false) -> ImageTexture:
+	var ground_key: String = surface + ("_noche" if night else "_dia")
+	if _ground_cache.has(ground_key):
+		return _ground_cache[ground_key]
 	var T: Dictionary = NIGHT_THEMES[surface] if night and NIGHT_THEMES.has(surface) else THEMES[surface]
 	var s: = 256
 	var small: = Image.create(s, s, false, Image.FORMAT_RGBA8)
@@ -365,11 +408,13 @@ static func ground_texture(surface: String, night: bool = false) -> ImageTexture
 		var c: = Color(1, 1, 1, rng.randf_range(0.015, 0.04)) if rng.randf() < 0.5 else Color(0, 0, 0, rng.randf_range(0.015, 0.045))
 		img.set_pixel(x, y, img.get_pixel(x, y).blend(c))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var ground_tex: ImageTexture = ImageTexture.create_from_image(img)
+	_ground_cache[ground_key] = ground_tex
+	return ground_tex
 
 static func net_texture() -> ImageTexture:
-
-
+	if _net_cache != null:
+		return _net_cache
 	var w: = 1024
 	var h: = 96
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -383,11 +428,12 @@ static func net_texture() -> ImageTexture:
 	img.fill_rect(Rect2i(0, 0, w, 9), Color("#f2f2f2"))
 	img.fill_rect(Rect2i(0, 9, w, 2), Color(0.75, 0.75, 0.78, 1.0))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_net_cache = ImageTexture.create_from_image(img)
+	return _net_cache
 
 static func string_texture() -> ImageTexture:
-
-
+	if _string_cache != null:
+		return _string_cache
 	var w: = 256
 	var h: = 320
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -408,9 +454,12 @@ static func string_texture() -> ImageTexture:
 		var hx: = rx * sqrt(maxf(0.0, 1.0 - dyn * dyn))
 		img.fill_rect(Rect2i(int(cx - hx), y, int(hx * 2.0), 3), cross_c)
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_string_cache = ImageTexture.create_from_image(img)
+	return _string_cache
 
 static func crowd_texture() -> ImageTexture:
+	if _crowd_cache != null:
+		return _crowd_cache
 	var w: = 512
 	var h: = 256
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -426,9 +475,12 @@ static func crowd_texture() -> ImageTexture:
 				c.a = 0.25 + rng.randf() * 0.6 * depth
 				img.fill_rect(Rect2i(x + rng.randi() % 2, row + rng.randi() % 4, 3, 4), img.get_pixel(x, row).blend(c))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_crowd_cache = ImageTexture.create_from_image(img)
+	return _crowd_cache
 
 static func tier_texture() -> ImageTexture:
+	if _tier_cache != null:
+		return _tier_cache
 	var w: = 1536
 	var h: = 384
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -447,7 +499,7 @@ static func tier_texture() -> ImageTexture:
 	for r in rows:
 		var base_y: = h - (r + 1) * row_h
 		var depth: = float(r) / float(rows - 1)
-		var dim: = lerpf(1.0, 0.78, depth)
+		var dim: = lerpf(1.05, 0.60, depth)
 		img.fill_rect(Rect2i(0, base_y + row_h - 6, w, 6), Color("#1d2536"))
 		img.fill_rect(Rect2i(0, base_y + row_h - 8, w, 2), Color("#323c52"))
 		for c in cols:
@@ -488,10 +540,13 @@ static func tier_texture() -> ImageTexture:
 	img.fill_rect(Rect2i(0, int(h * 0.44), w, 11), Color("#111826"))
 	img.fill_rect(Rect2i(0, int(h * 0.44), w, 2), Color("#5b6a86"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_tier_cache = ImageTexture.create_from_image(img)
+	return _tier_cache
 
 
 static func night_sky_panorama() -> ImageTexture:
+	if _night_sky_cache != null:
+		return _night_sky_cache
 	var w: = 512
 	var h: = 256
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -514,9 +569,12 @@ static func night_sky_panorama() -> ImageTexture:
 			var d: = rng.randf_range(-0.004, 0.004)
 			img.set_pixel(x, y, Color(clampf(c.r + d, 0.0, 1.0), clampf(c.g + d, 0.0, 1.0), clampf(c.b + d, 0.0, 1.0), 1.0))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_night_sky_cache = ImageTexture.create_from_image(img)
+	return _night_sky_cache
 
 static func glow_texture() -> ImageTexture:
+	if _glow_cache != null:
+		return _glow_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -528,10 +586,12 @@ static func glow_texture() -> ImageTexture:
 				var a: float = pow(1.0 - d, 2.2)
 				img.set_pixel(x, y, Color(1, 0.97, 0.86, a * 0.85))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_glow_cache = ImageTexture.create_from_image(img)
+	return _glow_cache
 
 static func ball_texture() -> ImageTexture:
-
+	if _ball_cache != null:
+		return _ball_cache
 
 	var w: = 64
 	var h: = 64
@@ -545,9 +605,12 @@ static func ball_texture() -> ImageTexture:
 			img.set_pixel(x, (int(y1) + dy + h) % h, Color("#f7ffe0"))
 			img.set_pixel(x, (int(y2) + dy + h) % h, Color("#f7ffe0"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_ball_cache = ImageTexture.create_from_image(img)
+	return _ball_cache
 
 static func shadow_texture() -> ImageTexture:
+	if _shadow_cache != null:
+		return _shadow_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -559,9 +622,12 @@ static func shadow_texture() -> ImageTexture:
 				var a: float = clamp(1.0 - d, 0.0, 1.0)
 				img.set_pixel(x, y, Color(0, 0, 0, a * a * 0.85))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_shadow_cache = ImageTexture.create_from_image(img)
+	return _shadow_cache
 
 static func ring_texture() -> ImageTexture:
+	if _ring_cache != null:
+		return _ring_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -580,12 +646,18 @@ static func ring_texture() -> ImageTexture:
 			var shade: float = 0.85 if halo > ring else 1.0
 			img.set_pixel(x, y, Color(shade, shade, shade, clampf(a, 0.0, 1.0)))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_ring_cache = ImageTexture.create_from_image(img)
+	return _ring_cache
 
 static func sky_panorama() -> ImageTexture:
-
-	var w: = 2048
-	var h: = 1024
+	if _sky_cache != null:
+		return _sky_cache
+	# Antes 2048x1024: el cielo es un degradado con nubes suaves, no necesita
+	# 2 Mpx. A 1024x512 se generan 4 veces menos píxeles (y las nubes, con
+	# radios en función de w, se escalan solas). La proporción 2:1 se mantiene,
+	# así que PanoramaSkyMaterial lo recibe igual.
+	var w: = 1024
+	var h: = 512
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
 	var top: = Color("#2f6fc4")
 	var hor: = Color("#9ec0e8")
@@ -616,4 +688,5 @@ static func sky_panorama() -> ImageTexture:
 					var old: = img.get_pixel(px, py)
 					img.set_pixel(px, py, old.lerp(Color(1, 1, 1, 1), a))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_sky_cache = ImageTexture.create_from_image(img)
+	return _sky_cache
