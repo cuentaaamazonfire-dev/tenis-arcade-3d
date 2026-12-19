@@ -21,14 +21,14 @@ func run():
 				assert(f.point_finished_visual)
 				if p!=mv.sim.last_winner and e.swing<=0 and e.dive_t<=0 and e.getup_t<=0 and f._full_stroke_age>0.65:
 					natural_samples+=1
-					assert(f.state in ["Idle_Sword","Walk","Run","Run_Left","Run_Right","Run_Back"])
+					assert(f.state in ["Idle_Sword","Walk","Run","Run_Left","Run_Right","Run_Back","HitRecieve","HitRecieve_2"]) # reacción deliberada del perdedor tras error (match_view)
 					if e.speed>0.9:natural_moving+=1
 	assert(mv.point_count>=2 and natural_samples>=76 and natural_moving>0)
 	# Dynamic stress fixture after a real point, without setting speed=0 or
 	# teleporting to break_pos. A real award creates the same point transition.
 	mv.sim.state="play";mv.sim.state_t=1.0
 	var e=mv.sim.pl[1];e.want_t=1.8;e.swing=0;e.dive_t=0;e.getup_t=0
-	e.x=0.0;e.z=24.8;e.vx=3.0;e.vz=0;e.speed=3.0
+	e.near=false;mv.sim.pl[0].near=true;e.x=0.0;e.z=24.8;e.vx=3.0;e.vz=0;e.speed=3.0;mv.rigs[1].position=Vector3(0.0,mv.rigs[1].position.y,24.8);mv.rigs[1]._last_px=0.0;mv.rigs[1]._last_pz=24.8;mv.rigs[1].repositioning=false # el fixture supone al perdedor al fondo; lado y posición al llegar aquí dependen de la secuencia
 	mv.sim.award_point(0,"PUNTO","")
 	var moving:int=0;var resting:int=0
 	for i in 76:
