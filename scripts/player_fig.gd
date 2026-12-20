@@ -1416,6 +1416,7 @@ func update_from_sim(e, dt: float) -> void:
 			# con la misma regla de altura que el pase principal.
 			_sync_mocap_feet()
 			_ground_final_pose(eff_sp < 0.4 or state.begins_with("mocap/"))
+	_video_overhead_layer(e, dt)
 	_guard_preparation_racket(e)
 	_update_left_bridge()
 	if not _closed_left.visible:
@@ -1815,7 +1816,7 @@ func _update_pose(e, dt: float) -> void:
 		# Source arms retained.
 		# Source racket arm retained.
 		var _sk: float = clampf(k, 0.0, 1.0)
-		_pose_air = 0.12 * sin(_sk * PI)
+		_pose_air = 0.19 * sin(_sk * PI)
 		# Source rotation retained.
 	elif serve_follow_t > 0.0 and e.swing <= 0.0:
 		var recovery: float = 1.0 - serve_follow_t / 0.30
@@ -2754,6 +2755,7 @@ func _articulated_ground(e, dt: float) -> void:
 	skel.force_update_all_bone_transforms()
 	_pose_air *= 1.0-weight
 	_ground_final_pose(true)
+	_apply_low_contact_pose(e)
 	var source_wrist:Vector3=_current_global_pose(racket_hand_idx).origin
 	var contact_preview: bool = not stroke and approach_active and approach_time < 0.25
 	if (stroke and has_visual_contact) or contact_preview:
@@ -2948,6 +2950,29 @@ func _articulated_ground(e, dt: float) -> void:
 	for bi in _pose_overrides: skel.set_bone_global_pose_override(bi,_pose_overrides[bi],1.0,true)
 	skel.force_update_all_bone_transforms()
 	_place_racket(dt)
+
+func _apply_low_contact_pose(e) -> void:
+	# Trabajar sobre la pose articulada, antes de ajustar la raqueta al contacto.
+	# Mantener las zapatillas donde las dejo la animacion en este fotograma.
+	if not has_visual_contact or e.swing <= 0.0 or e.get("contact_y") == null:
+		return
+	var low := clampf((0.95 - float(e.contact_y)) / 0.55, 0.0, 1.0)
+	if low <= 0.0:
+		return
+	var phase := clampf(1.0 - e.swing / 0.34, 0.0, 1.0)
+	var envelope := clampf(1.0 - absf(phase - 0.47) / 0.53, 0.0, 1.0)
+	if envelope <= 0.001:
+		return
+	var feet: Dictionary = {}
+	for side in ["L", "R"]:
+		feet[side] = _current_global_pose(skel.find_bone("Foot_" + side))
+	var drop_m := (0.04 + 0.06 * low) * envelope * smoothstep(0.0, 0.16, low)
+	var drop := skel.global_transform.basis.inverse() * Vector3(0.0, -drop_m, 0.0)
+	_contact_shift_branch(skel.find_bone("Body"), drop)
+	_replant_feet(feet)
+	var abdomen := skel.find_bone("Abdomen")
+	var torso := _current_global_pose(abdomen)
+	_contact_set_branch(abdomen, Transform3D(Basis(Vector3.RIGHT, 0.12 * low * envelope) * torso.basis, torso.origin))
 
 func _replant_feet(feet: Dictionary) -> void:
 	for side in ["L","R"]:
@@ -3243,7 +3268,7 @@ func _prepare_serve_reach(e)->void:
 	var horizontal:float=Vector2(target.x-shoulder.x,target.z-shoulder.z).length_squared()
 	var needed:float=maxf(0.0,target.y-shoulder.y-sqrt(maxf(0.0,reach*reach-horizontal)))
 	_serve_reach_lift=minf(0.24,needed)*envelope
-	_pose_air+=_serve_reach_lift
+	_pose_air+=_serve_reach_lift+0.06*envelope
 
 # Replays store the final pose, not enough simulation fields to improvise it.
 func capture_visual_pose()->Dictionary:
@@ -3406,6 +3431,84 @@ func _racket_body_penetration(head:Vector3,basis:Basis)->float:
 		var radius:float=lerpf(0.14,0.12,t)/CHAR_SCALE
 		penetration=maxf(penetration,radius-pos.distance_to(bottom+line*t))
 	return penetration
+
+# Lenguaje de animacion del video promocional, en el pase final de pose:
+# carga con coil y peso en el pie de golpeo antes del contacto, cero en el
+# contacto (la raqueta sigue llegando donde esta la bola) y seguimiento con
+# rotacion de cadera y hombros cruzando el cuerpo despues. Solo pose: la
+# simulacion, la fisica y los tiempos de contacto no cambian.
+func _video_rotate(bone_name: String, axis: Vector3, angle: float) -> void:
+	if absf(angle) < 0.001:
+		return
+	var bi: int = skel.find_bone(bone_name)
+	if bi < 0:
+		return
+	var pose: Transform3D = _current_global_pose(bi)
+	_contact_set_branch(bi, Transform3D(Basis(axis, angle) * pose.basis, pose.origin))
+
+func _video_apply(dt: float) -> void:
+	for bi in _pose_overrides:
+		skel.set_bone_global_pose_override(bi, _pose_overrides[bi], 1.0, true)
+	skel.force_update_all_bone_transforms()
+	_place_racket(dt)
+
+func _video_body(pelvis_yaw: float, shift_m: Vector3) -> void:
+	var feet: Dictionary = {}
+	for side in ["L", "R"]:
+		feet[side] = _current_global_pose(skel.find_bone("Foot_" + side))
+	_video_rotate("Body", Vector3.UP, pelvis_yaw)
+	if shift_m.length() > 0.001:
+		_contact_shift_branch(skel.find_bone("Body"), shift_m / CHAR_SCALE)
+	# No agotar la pierna: si la cadera se aleja del tobillo mas alla del
+	# alcance, recortar el desplazamiento en vez de hundir la suela.
+	var excess: float = 0.0
+	for side in ["L", "R"]:
+		var hip: int = skel.find_bone("UpperLeg_" + side)
+		var knee: int = skel.find_bone("LowerLeg_" + side)
+		var leg_max: float = _skin_bind[hip].origin.distance_to(_skin_bind[knee].origin) + _skin_bind[knee].origin.distance_to(_skin_bind[skel.find_bone("Foot_" + side)].origin) - 0.028
+		excess = maxf(excess, _current_global_pose(hip).origin.distance_to(feet[side].origin) - leg_max)
+	if excess > 0.0 and shift_m.length() > 0.001:
+		_contact_shift_branch(skel.find_bone("Body"), -shift_m.normalized() * excess)
+	_replant_feet(feet)
+
+func _video_overhead_layer(e, dt: float) -> void:
+	if celeb_t > 0.0 or e.dive_t > 0.0 or e.getup_t > 0.0:
+		return
+	var load: float = 0.0
+	var follow: float = 0.0
+	if serve_toss >= 0.0 and e.swing <= 0.0:
+		load = smoothstep(0.12, 0.55, serve_toss) * (1.0 - smoothstep(0.86, 1.0, serve_toss))
+	elif approach_active and approach_overhead and e.swing <= 0.0 and approach_time < 0.55:
+		load = (1.0 - smoothstep(0.16, 0.55, approach_time)) * smoothstep(0.0, 0.14, approach_time)
+	elif e.kind == "serve" and (e.swing > 0.0 or serve_follow_t > 0.0):
+		var elapsed: float = (0.24 - e.swing) if e.swing > 0.0 else 0.24 + (0.30 - serve_follow_t)
+		follow = smoothstep(0.03, 0.18, elapsed) * (1.0 - smoothstep(0.35, 0.60, elapsed))
+	elif e.kind == "smash" and e.swing > 0.0:
+		follow = smoothstep(0.03, 0.18, 0.34 - e.swing) * (1.0 - smoothstep(0.35, 0.60, 0.34 - e.swing))
+	else:
+		return
+	if load < 0.01 and follow < 0.01:
+		return
+	# Trofeo: arco, coil y carga de piernas. Aterrizaje: pliegue del tronco,
+	# rotacion completa y patada atras de la pierna de la raqueta.
+	_video_body(-0.12 * load + 0.18 * follow,
+		Vector3(0.03 * follow, -0.09 * load - 0.055 * follow, -0.05 * load + 0.11 * follow))
+	var torso_yaw: float = -0.34 * load + 0.38 * follow
+	_video_rotate("Abdomen", Vector3.UP, torso_yaw)
+	_video_rotate("Abdomen", Vector3.RIGHT, -0.24 * load + 0.40 * follow)
+	_video_rotate("Neck", Vector3.UP, -0.40 * torso_yaw)
+	_video_rotate("Neck", Vector3.RIGHT, 0.12 * load - 0.15 * follow)
+	if load > 0.01:
+		_video_rotate("UpperArm_R", Vector3.UP, -0.22 * load)
+		_video_apply(dt)
+		_align_bone_dir("UpperArm.L", "LowerArm.L", Vector3(0.25, 1.0, 0.25), 0.65 * load)
+		_align_bone_dir("LowerArm.L", "Wrist.L", Vector3(0.10, 1.0, 0.10), 0.50 * load)
+	if follow > 0.01:
+		_video_apply(dt)
+		_align_bone_dir("UpperArm.L", "LowerArm.L", Vector3(-0.35, -0.50, 0.30), 0.50 * follow)
+		_video_rotate("UpperLeg_L", Vector3.RIGHT, 0.55 * follow)
+		_video_rotate("LowerLeg_L", Vector3.RIGHT, 0.35 * follow)
+	_video_apply(dt)
 
 func _blend_ground_miss(dt:float)->void:
 	if _ground_miss_age>=0.20 or _ground_miss_pose.is_empty():return

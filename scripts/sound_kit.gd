@@ -6,6 +6,13 @@ const RATE: = 22050
 var streams: = {}
 var muted: = false
 var rng: = RandomNumberGenerator.new()
+# Los ~35 sonidos se sintetizan muestra a muestra (~800 ms en el ordenador
+# de pruebas) y son deterministas (semilla fija). Sintetizarlos una sola
+# vez por sesion y compartir los streams entre partidos: cada SoundKit
+# nuevo reutiliza el mismo diccionario. El estado de reproduccion
+# (play_counts, _active, _peaks) sigue siendo por instancia: play() solo
+# lee los streams y crea sus propios AudioStreamPlayer.
+static var _shared_streams: Dictionary = {}
 
 func _ready() -> void :
 	rng.seed = 5
@@ -24,6 +31,9 @@ func _ready() -> void :
 		lim.soft_clip_db = 2.0
 		lim.soft_clip_ratio = 10.0
 		AudioServer.add_bus_effect(0, lim)
+	if not _shared_streams.is_empty():
+		streams = _shared_streams
+		return
 
 	streams["skid"] = _mix([{"n": 0.1, "vol": 0.35}], [{"f": 300.0, "d": 0.1, "vol": 0.1, "slide": -140.0, "w": "tri"}], 0.12)
 
@@ -93,6 +103,8 @@ func _ready() -> void :
 
 
 	streams["grunt"] = _mix([{"n": 0.1, "vol": 0.2, "atk": 0.01}], [{"f": 130.0, "d": 0.15, "vol": 0.5, "slide": -45.0, "w": "saw"}, {"f": 262.0, "d": 0.11, "vol": 0.22, "slide": -70.0, "w": "tri"}], 0.17)
+	# Primera sintesis de la sesion: guardarla para los proximos partidos.
+	_shared_streams = streams
 
 
 func _mix(noises: Array, tones: Array, dur: = 0.3) -> AudioStreamWAV:
