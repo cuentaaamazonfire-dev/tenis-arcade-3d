@@ -1579,7 +1579,7 @@ func _snap(pl) -> Dictionary:
 	return {"x": pl.x, "z": pl.z, "near": pl.near, "speed": pl.speed, "run": pl.run, "kind": pl.kind, "swing": pl.swing, "want_t": pl.want_t, 
 		"want": pl.want, "vx": pl.vx, "vz": pl.vz, "prep_t": 0.0, "wait_serve": false, 
 		"intent_side": pl.intent_side, 
-		"dive_t": pl.dive_t, "getup_t": pl.getup_t, "stumble_t": pl.stumble_t, "stumble_dir": pl.stumble_dir, "hit_side": pl.hit_side, "ball_y": sim.ball.y, "contact_y": pl.contact_y, "recov": pl.recov, "recov_lean": pl.recov_lean, 
+		"dive_t": pl.dive_t, "getup_t": pl.getup_t, "stumble_t": pl.stumble_t, "stumble_dir": pl.stumble_dir, "hit_side": pl.hit_side, "ball_y": sim.ball.y, "contact_y": pl.contact_y, "recov": pl.recov, "recov_lean": pl.recov_lean,
 		"fatigue": _fatigue}
 
 func _update_bounce_ring() -> void :

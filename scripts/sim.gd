@@ -83,8 +83,8 @@ class Player extends RefCounted:
 	var buffered_lob_y: = 0.0
 	var buffered_drop_t: = 0.0
 
+	var contact_y := 1.0
 	var hit_side: = "fore"
-	var contact_y: = 1.0  # altura del ultimo contacto, para la pose en bolas bajas
 
 
 	var split_t: = 0.0
@@ -683,8 +683,8 @@ func do_hit(e: Player, kind: String, ai: bool, short_drive: bool = false) -> voi
 		state_t = 0.0
 		ball.serving = false
 		serve_stage = "rally"
+	var contact_h := ball.y
 	var in_spd: = Vector3(ball.vx, ball.vy, ball.vz).length()
-	var contact_h: float = ball.y  # altura de contacto, antes de que launch() reescriba ball.y
 	var stretch: = maxf(0.0, dx - 0.8) + maxf(0.0, dz - 0.8)
 
 
@@ -1969,7 +1969,10 @@ func ai_control(e: Player, dt: float) -> void :
 			var p: = predict(e)
 			e.tx = p.x + randn() * D.err * (0.35 if srv_ret else 0.6)
 			e.tz = p.z + (-0.2 if e.near else 0.2) + randn() * D.err * 0.3
-			if AIP.style == "sv" and e.appr_t > 0.0 and ball.bounces == 0:
+			# Ante un globo, el saque-volea tiene que retroceder a buscarlo:
+			# quedarse clavado en la red convertía cada globo en punto gratis.
+			var incoming_lob: bool = ball.kind in ["lob", "toplob"]
+			if AIP.style == "sv" and e.appr_t > 0.0 and ball.bounces == 0 and not incoming_lob:
 				e.tz = (NZ - 1.2) if e.near else (NZ + 1.2)
 			if ball.bounces == 0 and not srv_ret and ball.kind != "lob" and ball.kind != "toplob":
 				var short_pb: = predict_bounce()
@@ -1980,7 +1983,7 @@ func ai_control(e: Player, dt: float) -> void :
 
 
 
-			if e.appr_t > 0.0 and ball.kind != "lob":
+			if e.appr_t > 0.0 and not incoming_lob:
 
 
 
