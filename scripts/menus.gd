@@ -1,7 +1,7 @@
 class_name GameMenus
 extends Control
 
-const VERSION: = "v0.237 RC8 - 09DIC"
+const VERSION: = "v0.238 RC9 - 10DIC"
 
 signal quick_match(surface: String, diff: int, sets: int, tod: int, style: int)
 signal play_career_match
@@ -1093,7 +1093,7 @@ func show_menu(p_career: Career) -> void :
 	root_box.add_child(_row([_sub("Calidad", 14), _opt_group(["BAJA", "MEDIA", "ALTA"], quality, func(i):
 		quality_changed.emit(i))]))
 	root_box.add_child(_sub("BAJA: mitad de público, sin brillo ni oclusión, focos sin sombra · MEDIA: 3/4 de público, sin brillo · ALTA: todo como ahora", 13, Color("#8ea2d8")))
-	root_box.add_child(_sub("Mando: stick mover · A golpe (mantén para cargar) · X globo · B dejada · LB camara · START pausa\nTeclado: WASD/flechas · ESPACIO golpe (mantén para cargar) · Z globo · SHIFT dejada · C camara · P pausa\nAl golpear, el jugador ajusta solo 1-2 pasos hacia la bola; tú controlas el resto del movimiento.", 13, Color("#8ea2d8")))
+	root_box.add_child(_sub("Mando: stick mover · A golpe (mantén para cargar) · X globo · B dejada/cortado · LB camara · START pausa\nTeclado: WASD/flechas · ESPACIO golpe (mantén para cargar) · Z globo · SHIFT dejada/cortado · C camara · P pausa\nDrive corto en peloteo: mantén E y pulsa ESPACIO (mando: RB + A).\nDejada cerca de la red y cortado desde el fondo, con el mismo botón. Al golpear, el jugador ajusta solo 1-2 pasos hacia la bola; tú controlas el resto del movimiento.", 13, Color("#8ea2d8")))
 	wt.grab_focus()
 
 
