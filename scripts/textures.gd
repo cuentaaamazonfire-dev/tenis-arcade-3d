@@ -26,6 +26,35 @@ const BASES_REALES: = {
 }
 static var _base_cache: = {}
 static var _mapas_cache: = {}
+# Factores de tinte por píxel de la base real (256x256), precalculados una
+# vez por superficie: _tinte_real se llama por cada píxel de la pista y
+# antes hacía get_pixel + luminancia + búsquedas de diccionario en cada
+# llamada. Se guardan en float64 para que el factor sea exactamente el
+# mismo número de antes y la textura generada no cambie ni un píxel.
+static var _tinte_cache: = {}
+# Caché de texturas generadas por partido. court_texture / ground_texture /
+# sky_panorama son deterministas (semilla fija) y se regeneraban píxel a
+# píxel en cada partido, en el hilo principal y sin hilos en web: ese era el
+# tirón al empezar. La clave es superficie + día/noche, así que cambiar de
+# superficie o de hora sigue regenerando solo lo necesario. Las texturas se
+# comparten entre materiales solo como lectura, nunca se mutan.
+static var _court_cache: = {}
+static var _ground_cache: = {}
+static var _surface_maps_cache: = {}
+static var _sky_cache: Texture2D = null
+static var _night_sky_cache: Texture2D = null
+# Texturas pequeñas deterministas (semilla fija) que se regeneraban en cada
+# partido, igual que pasaba con la pista en v1: tier (1536x384, ~768
+# figuritas), net, glow, shadow, ring, ball, string y crowd. Se comparten
+# solo como lectura, nunca se mutan.
+static var _tier_cache: Texture2D = null
+static var _net_cache: Texture2D = null
+static var _glow_cache: Texture2D = null
+static var _shadow_cache: Texture2D = null
+static var _ring_cache: Texture2D = null
+static var _ball_cache: Texture2D = null
+static var _string_cache: Texture2D = null
+static var _crowd_cache: Texture2D = null
 
 static func _base_real(surface: String) -> Array:
 	if _base_cache.has(surface):
@@ -43,18 +72,37 @@ static func _base_real(surface: String) -> Array:
 	_base_cache[surface] = [img, acc / (256.0 * 256.0)]
 	return _base_cache[surface]
 
-static func _tinte_real(surface: String, x: float, z: float, objetivo: Color) -> Color:
+static func _tinte_entry(surface: String) -> Array:
+	# [factores float64, ancho, alto, tile_m] o [] si no hay base real.
+	var entry: Array = _tinte_cache.get(surface, [])
+	if not entry.is_empty():
+		return entry
 	var base: = _base_real(surface)
 	if base.is_empty():
-		return objetivo
+		return []
 	var img: Image = base[0]
 	var iw: = img.get_width()
-	var tm: float = BASES_REALES[surface].tile_m
+	var ih: = img.get_height()
+	var mean: float = maxf(base[1], 0.05)
+	var factors: = PackedFloat64Array()
+	factors.resize(iw * ih)
+	for py in ih:
+		for px in iw:
+			var c: = img.get_pixel(px, py)
+			factors[py * iw + px] = (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / mean
+	entry = [factors, iw, ih, float(BASES_REALES[surface].tile_m)]
+	_tinte_cache[surface] = entry
+	return entry
+
+static func _tinte_real(surface: String, x: float, z: float, objetivo: Color) -> Color:
+	var entry: = _tinte_entry(surface)
+	if entry.is_empty():
+		return objetivo
+	var iw: int = entry[1]
+	var tm: float = entry[3]
 	var u: = int(fposmod(x / tm * iw, iw))
-	var v: = int(fposmod((z + 4.0) / tm * iw, img.get_height()))
-	var c: = img.get_pixel(u, v)
-	var lum: = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-	var f: = lum / maxf(base[1], 0.05)
+	var v: = int(fposmod((z + 4.0) / tm * iw, int(entry[2])))
+	var f: float = entry[0][v * iw + u]
 	return Color(minf(objetivo.r * f, 1.0), minf(objetivo.g * f, 1.0), minf(objetivo.b * f, 1.0))
 
 static func _mapas_reales(surface: String) -> Array:
@@ -93,11 +141,21 @@ static func _mapas_reales(surface: String) -> Array:
 	_mapas_cache[surface] = [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
 	return _mapas_cache[surface]
 
+static var _hdr_cache: Texture2D = null
+
 static func cielo_dia() -> Texture2D:
-	return load("res://assets/art/dia_despejado.hdr")
+	# El HDR (2 MB) se cargaba en cada partido: load() lo libera si nadie
+	# guarda la referencia, igual que pasaba con tennis_anims.tres.
+	if _hdr_cache != null:
+		return _hdr_cache
+	_hdr_cache = load("res://assets/art/dia_despejado.hdr")
+	return _hdr_cache
 
 
 static func court_texture(surface: String, night: bool = false) -> ImageTexture:
+	var cache_key: String = surface + ("_noche" if night else "_dia")
+	if _court_cache.has(cache_key):
+		return _court_cache[cache_key]
 	var T: Dictionary = NIGHT_THEMES[surface] if night and NIGHT_THEMES.has(surface) else THEMES[surface]
 	var w: = 1024
 	var h: = 2048
@@ -147,23 +205,161 @@ static func court_texture(surface: String, night: bool = false) -> ImageTexture:
 	rng.seed = 7
 	if surface == "clay":
 		# Base de tierra real teñida; el ruido mineral queda solo como variación
-		# suave de tono y el desgaste de las calles.
+		# suave de tono y el desgaste de las calles. Se genera a 512x1024
+		# como siempre y con las mismas fórmulas: lo único que cambia es
+		# que lo que solo depende de la columna o de la fila (xx, zz,
+		# lateral, baseline, índices de tinte y de ruido) se precalcula
+		# una vez, los hash del ruido se guardan en rejillas float64 y
+		# los píxeles se escriben en un buffer de bytes (set_pixel en
+		# RGBA8 trunca canal*255, igual que la escritura de abajo). La
+		# textura resultante es idéntica píxel a píxel; lo fija el test
+		# court_texture_identical_regression con el hash de main.
 		var sw: = 512
 		var sh: = 1024
-		var soil: = Image.create(sw, sh, false, Image.FORMAT_RGBA8)
+		var entry: = _tinte_entry("clay")
+		var factors: PackedFloat64Array = entry[0] if not entry.is_empty() else PackedFloat64Array([1.0])
+		var fiw: int = entry[1] if not entry.is_empty() else 1
+		var fih: int = entry[2] if not entry.is_empty() else 1
+		var tm: float = entry[3] if not entry.is_empty() else 1.0
+		# Columnas: lateral, dentro/fuera, u de tinte y, por octava de
+		# ruido, desplazamiento en la rejilla de hash y suavizado u.
+		var col_lat: = PackedFloat64Array()
+		col_lat.resize(sw)
+		var col_in: = PackedByteArray()
+		col_in.resize(sw)
+		var col_fu: = PackedInt32Array()
+		col_fu.resize(sw)
+		var col_off: Array = []
+		var col_uu: Array = []
+		var oct_x: Array = [[1.2, 12.0], [4.8, 0.0], [15.0, 0.0]]
+		var oct_y: Array = [[1.2, 0.0], [4.8, 0.0], [15.0, 0.0]]
+		for o in 3:
+			var off: = PackedInt32Array()
+			off.resize(sw)
+			var uu: = PackedFloat64Array()
+			uu.resize(sw)
+			col_off.append(off)
+			col_uu.append(uu)
+		var xi_min: Array = [0, 0, 0]
+		var xi_max: Array = [0, 0, 0]
+		for sx in sw:
+			var xx: float = -7.2 + float(sx) / sw * 14.4
+			col_lat[sx] = 1.0 - smoothstep(2.4, 5.3, absf(xx))
+			col_in[sx] = 1 if absf(xx) < 5.6 else 0
+			col_fu[sx] = int(fposmod(xx / tm * fiw, fiw))
+			for o in 3:
+				var xa: float = xx * oct_x[o][0] + oct_x[o][1]
+				var xi: int = int(floor(xa))
+				var xf: float = xa - xi
+				col_off[o][sx] = xi
+				col_uu[o][sx] = xf * xf * (3.0 - 2.0 * xf)
+				if sx == 0 or xi < xi_min[o]:
+					xi_min[o] = xi
+				if sx == 0 or xi > xi_max[o]:
+					xi_max[o] = xi
+		# Filas: baseline, dentro/fuera, v de tinte y lo mismo por octava.
+		var row_base: = PackedFloat64Array()
+		row_base.resize(sh)
+		var row_in: = PackedByteArray()
+		row_in.resize(sh)
+		var row_fv: = PackedInt32Array()
+		row_fv.resize(sh)
+		var row_yi: Array = []
+		var row_vv: Array = []
+		for o in 3:
+			var yi_arr: = PackedInt32Array()
+			yi_arr.resize(sh)
+			var vv: = PackedFloat64Array()
+			vv.resize(sh)
+			row_yi.append(yi_arr)
+			row_vv.append(vv)
+		var yi_min: Array = [0, 0, 0]
+		var yi_max: Array = [0, 0, 0]
 		for sy in sh:
 			var zz: float = -4.0 + float(sy) / sh * 31.37
+			row_base[sy] = exp(-pow(minf(absf(zz - 0.4), absf(zz - L + 0.4)), 2.0) / 1.4)
+			row_in[sy] = 1 if zz > -0.15 and zz < L + 0.15 else 0
+			row_fv[sy] = int(fposmod((zz + 4.0) / tm * fiw, fih))
+			for o in 3:
+				var ya: float = zz * oct_y[o][0] + oct_y[o][1]
+				var yi: int = int(floor(ya))
+				var yf: float = ya - yi
+				row_yi[o][sy] = yi
+				row_vv[o][sy] = yf * yf * (3.0 - 2.0 * yf)
+				if sy == 0 or yi < yi_min[o]:
+					yi_min[o] = yi
+				if sy == 0 or yi > yi_max[o]:
+					yi_max[o] = yi
+		# Rejillas de hash por octava (mismos valores que _hash2).
+		var grids: Array = []
+		var grid_w: Array = []
+		for o in 3:
+			var gw: int = xi_max[o] - xi_min[o] + 2
+			var gh: int = yi_max[o] - yi_min[o] + 2
+			var grid: = PackedFloat64Array()
+			grid.resize(gw * gh)
+			for gy in gh:
+				var hy: int = yi_min[o] + gy
+				for gx in gw:
+					var hx: int = xi_min[o] + gx
+					var n: int = hx * 374761393 + hy * 668265263
+					n = (n ^ (n >> 13)) * 1274126177
+					grid[gy * gw + gx] = float((n ^ (n >> 16)) & 0x7fffffff) / float(0x7fffffff)
+			grids.append(grid)
+			grid_w.append(gw)
+			# Desplazamientos ya relativos a la rejilla.
 			for sx in sw:
-				var xx: float = -7.2 + float(sx) / sw * 14.4
-				var inside: bool = absf(xx) < 5.6 and zz > -0.15 and zz < L + 0.15
-				var base: Color = _tinte_real("clay", xx, zz, T.court if inside else T.surround)
-				var grain: float = 0.57 * _vnoise(xx * 1.2 + 12.0, zz * 1.2) + 0.28 * _vnoise(xx * 4.8, zz * 4.8) + 0.15 * _vnoise(xx * 15.0, zz * 15.0)
-				var tone: Color = base.lerp(Color("#c08a4e"), maxf(0.0, grain - 0.42) * 0.10)
-				tone = tone.lerp(Color("#3c2410"), maxf(0.0, 0.50 - grain) * 0.08)
-				var baseline: float = exp(-pow(minf(absf(zz - 0.4), absf(zz - L + 0.4)), 2.0) / 1.4)
-				var lateral: float = 1.0 - smoothstep(2.4, 5.3, absf(xx))
-				tone = tone.lerp(Color("#8a5c2c"), baseline * lateral * grain * 0.14)
-				soil.set_pixel(sx, sy, tone)
+				col_off[o][sx] -= xi_min[o]
+		var g0: PackedFloat64Array = grids[0]
+		var g1: PackedFloat64Array = grids[1]
+		var g2: PackedFloat64Array = grids[2]
+		var gw0: int = grid_w[0]
+		var gw1: int = grid_w[1]
+		var gw2: int = grid_w[2]
+		var c0: PackedInt32Array = col_off[0]
+		var c1: PackedInt32Array = col_off[1]
+		var c2: PackedInt32Array = col_off[2]
+		var cu0: PackedFloat64Array = col_uu[0]
+		var cu1: PackedFloat64Array = col_uu[1]
+		var cu2: PackedFloat64Array = col_uu[2]
+		var court_c: Color = T.court
+		var surround_c: Color = T.surround
+		var tone_hi: = Color("#c08a4e")
+		var tone_lo: = Color("#3c2410")
+		var tone_wear: = Color("#8a5c2c")
+		var data: = PackedByteArray()
+		data.resize(sw * sh * 4)
+		var idx: = 0
+		for sy in sh:
+			var baseline: float = row_base[sy]
+			var inside_z: bool = row_in[sy] == 1
+			var frow: int = row_fv[sy] * fiw
+			var r0: int = (row_yi[0][sy] - yi_min[0]) * gw0
+			var r1: int = (row_yi[1][sy] - yi_min[1]) * gw1
+			var r2: int = (row_yi[2][sy] - yi_min[2]) * gw2
+			var vv0: float = row_vv[0][sy]
+			var vv1: float = row_vv[1][sy]
+			var vv2: float = row_vv[2][sy]
+			for sx in sw:
+				var objetivo: Color = court_c if inside_z and col_in[sx] == 1 else surround_c
+				var f: float = factors[frow + col_fu[sx]]
+				var base: = Color(minf(objetivo.r * f, 1.0), minf(objetivo.g * f, 1.0), minf(objetivo.b * f, 1.0))
+				var o0: int = r0 + c0[sx]
+				var vn0: float = lerpf(lerpf(g0[o0], g0[o0 + 1], cu0[sx]), lerpf(g0[o0 + gw0], g0[o0 + gw0 + 1], cu0[sx]), vv0)
+				var o1: int = r1 + c1[sx]
+				var vn1: float = lerpf(lerpf(g1[o1], g1[o1 + 1], cu1[sx]), lerpf(g1[o1 + gw1], g1[o1 + gw1 + 1], cu1[sx]), vv1)
+				var o2: int = r2 + c2[sx]
+				var vn2: float = lerpf(lerpf(g2[o2], g2[o2 + 1], cu2[sx]), lerpf(g2[o2 + gw2], g2[o2 + gw2 + 1], cu2[sx]), vv2)
+				var grain: float = 0.57 * vn0 + 0.28 * vn1 + 0.15 * vn2
+				var tone: Color = base.lerp(tone_hi, maxf(0.0, grain - 0.42) * 0.10)
+				tone = tone.lerp(tone_lo, maxf(0.0, 0.50 - grain) * 0.08)
+				tone = tone.lerp(tone_wear, baseline * col_lat[sx] * grain * 0.14)
+				data[idx] = int(clampf(tone.r, 0.0, 1.0) * 255.0)
+				data[idx + 1] = int(clampf(tone.g, 0.0, 1.0) * 255.0)
+				data[idx + 2] = int(clampf(tone.b, 0.0, 1.0) * 255.0)
+				data[idx + 3] = int(clampf(tone.a, 0.0, 1.0) * 255.0)
+				idx += 4
+		var soil: = Image.create_from_data(sw, sh, false, Image.FORMAT_RGBA8, data)
 		soil.resize(w, h, Image.INTERPOLATE_BILINEAR)
 		img = soil
 
@@ -245,6 +441,15 @@ static func court_texture(surface: String, night: bool = false) -> ImageTexture:
 		var dy: int = cy2 - cy1
 		var steps: int = max(abs(dx), abs(dy), 1)
 		var hw: int = max(1, int(w_m * pxm_x / 2.0))
+		# Todas las líneas de la pista son horizontales o verticales: la
+		# unión de los sellos de abajo es un solo rectángulo, y pintarlo
+		# de una vez deja los mismos píxeles sin miles de fill_rect.
+		if dy == 0:
+			img.fill_rect(Rect2i(mini(cx1, cx2) - hw, cy1 - hw, abs(dx) + hw * 2, hw * 2), line_c)
+			return
+		if dx == 0:
+			img.fill_rect(Rect2i(cx1 - hw, mini(cy1, cy2) - hw, hw * 2, abs(dy) + hw * 2), line_c)
+			return
 		for i in steps + 1:
 			var t: = float(i) / steps
 			var px: = int(cx1 + dx * t)
@@ -283,12 +488,17 @@ static func court_texture(surface: String, night: bool = false) -> ImageTexture:
 		if wx >= 0 and wx < w and wy >= 0 and wy < h:
 			img.set_pixel(wx, wy, img.get_pixel(wx, wy).lerp(wear_col, rng.randf_range(0.25, 0.6)))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var court_tex: ImageTexture = ImageTexture.create_from_image(img)
+	_court_cache[cache_key] = court_tex
+	return court_tex
 
 static func surface_maps(surface: String) -> Array:
+	if _surface_maps_cache.has(surface):
+		return _surface_maps_cache[surface]
 	if BASES_REALES.has(surface):
 		var reales: = _mapas_reales(surface)
 		if reales.size() == 2:
+			_surface_maps_cache[surface] = reales
 			return reales
 	var w: = 128
 	var h: = 256
@@ -320,7 +530,9 @@ static func surface_maps(surface: String) -> Array:
 			rimg.set_pixel(x, y, Color(rough, rough, rough))
 	nimg.generate_mipmaps()
 	rimg.generate_mipmaps()
-	return [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
+	var fallback_maps: Array = [ImageTexture.create_from_image(nimg), ImageTexture.create_from_image(rimg)]
+	_surface_maps_cache[surface] = fallback_maps
+	return fallback_maps
 
 static func _hash2(x: int, y: int) -> float:
 	var n: int = x * 374761393 + y * 668265263
@@ -328,19 +540,33 @@ static func _hash2(x: int, y: int) -> float:
 	return float((n ^ (n >> 16)) & 0x7fffffff) / float(0x7fffffff)
 
 static func _vnoise(x: float, y: float) -> float:
+	# Mismo ruido de siempre, con el hash en línea: se llama varias veces
+	# por píxel al generar la pista y las cuatro llamadas a _hash2 por
+	# muestra eran buena parte del tiempo de arranque del partido.
 	var xi: int = int(floor(x))
 	var yi: int = int(floor(y))
 	var xf: float = x - xi
 	var yf: float = y - yi
 	var u: float = xf * xf * (3.0 - 2.0 * xf)
 	var v: float = yf * yf * (3.0 - 2.0 * yf)
-	var a: float = _hash2(xi, yi)
-	var b: float = _hash2(xi + 1, yi)
-	var c: float = _hash2(xi, yi + 1)
-	var d: float = _hash2(xi + 1, yi + 1)
+	var n1: int = xi * 374761393 + yi * 668265263
+	n1 = (n1 ^ (n1 >> 13)) * 1274126177
+	var a: float = float((n1 ^ (n1 >> 16)) & 0x7fffffff) / float(0x7fffffff)
+	var n2: int = (xi + 1) * 374761393 + yi * 668265263
+	n2 = (n2 ^ (n2 >> 13)) * 1274126177
+	var b: float = float((n2 ^ (n2 >> 16)) & 0x7fffffff) / float(0x7fffffff)
+	var n3: int = xi * 374761393 + (yi + 1) * 668265263
+	n3 = (n3 ^ (n3 >> 13)) * 1274126177
+	var c: float = float((n3 ^ (n3 >> 16)) & 0x7fffffff) / float(0x7fffffff)
+	var n4: int = (xi + 1) * 374761393 + (yi + 1) * 668265263
+	n4 = (n4 ^ (n4 >> 13)) * 1274126177
+	var d: float = float((n4 ^ (n4 >> 16)) & 0x7fffffff) / float(0x7fffffff)
 	return lerpf(lerpf(a, b, u), lerpf(c, d, u), v)
 
 static func ground_texture(surface: String, night: bool = false) -> ImageTexture:
+	var ground_key: String = surface + ("_noche" if night else "_dia")
+	if _ground_cache.has(ground_key):
+		return _ground_cache[ground_key]
 	var T: Dictionary = NIGHT_THEMES[surface] if night and NIGHT_THEMES.has(surface) else THEMES[surface]
 	var s: = 256
 	var small: = Image.create(s, s, false, Image.FORMAT_RGBA8)
@@ -365,11 +591,13 @@ static func ground_texture(surface: String, night: bool = false) -> ImageTexture
 		var c: = Color(1, 1, 1, rng.randf_range(0.015, 0.04)) if rng.randf() < 0.5 else Color(0, 0, 0, rng.randf_range(0.015, 0.045))
 		img.set_pixel(x, y, img.get_pixel(x, y).blend(c))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var ground_tex: ImageTexture = ImageTexture.create_from_image(img)
+	_ground_cache[ground_key] = ground_tex
+	return ground_tex
 
 static func net_texture() -> ImageTexture:
-
-
+	if _net_cache != null:
+		return _net_cache
 	var w: = 1024
 	var h: = 96
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -383,11 +611,12 @@ static func net_texture() -> ImageTexture:
 	img.fill_rect(Rect2i(0, 0, w, 9), Color("#f2f2f2"))
 	img.fill_rect(Rect2i(0, 9, w, 2), Color(0.75, 0.75, 0.78, 1.0))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_net_cache = ImageTexture.create_from_image(img)
+	return _net_cache
 
 static func string_texture() -> ImageTexture:
-
-
+	if _string_cache != null:
+		return _string_cache
 	var w: = 256
 	var h: = 320
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -408,9 +637,12 @@ static func string_texture() -> ImageTexture:
 		var hx: = rx * sqrt(maxf(0.0, 1.0 - dyn * dyn))
 		img.fill_rect(Rect2i(int(cx - hx), y, int(hx * 2.0), 3), cross_c)
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_string_cache = ImageTexture.create_from_image(img)
+	return _string_cache
 
 static func crowd_texture() -> ImageTexture:
+	if _crowd_cache != null:
+		return _crowd_cache
 	var w: = 512
 	var h: = 256
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -426,9 +658,12 @@ static func crowd_texture() -> ImageTexture:
 				c.a = 0.25 + rng.randf() * 0.6 * depth
 				img.fill_rect(Rect2i(x + rng.randi() % 2, row + rng.randi() % 4, 3, 4), img.get_pixel(x, row).blend(c))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_crowd_cache = ImageTexture.create_from_image(img)
+	return _crowd_cache
 
 static func tier_texture() -> ImageTexture:
+	if _tier_cache != null:
+		return _tier_cache
 	var w: = 1536
 	var h: = 384
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -447,7 +682,7 @@ static func tier_texture() -> ImageTexture:
 	for r in rows:
 		var base_y: = h - (r + 1) * row_h
 		var depth: = float(r) / float(rows - 1)
-		var dim: = lerpf(1.0, 0.78, depth)
+		var dim: = lerpf(1.05, 0.60, depth)
 		img.fill_rect(Rect2i(0, base_y + row_h - 6, w, 6), Color("#1d2536"))
 		img.fill_rect(Rect2i(0, base_y + row_h - 8, w, 2), Color("#323c52"))
 		for c in cols:
@@ -488,10 +723,13 @@ static func tier_texture() -> ImageTexture:
 	img.fill_rect(Rect2i(0, int(h * 0.44), w, 11), Color("#111826"))
 	img.fill_rect(Rect2i(0, int(h * 0.44), w, 2), Color("#5b6a86"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_tier_cache = ImageTexture.create_from_image(img)
+	return _tier_cache
 
 
 static func night_sky_panorama() -> ImageTexture:
+	if _night_sky_cache != null:
+		return _night_sky_cache
 	var w: = 512
 	var h: = 256
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -514,9 +752,12 @@ static func night_sky_panorama() -> ImageTexture:
 			var d: = rng.randf_range(-0.004, 0.004)
 			img.set_pixel(x, y, Color(clampf(c.r + d, 0.0, 1.0), clampf(c.g + d, 0.0, 1.0), clampf(c.b + d, 0.0, 1.0), 1.0))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_night_sky_cache = ImageTexture.create_from_image(img)
+	return _night_sky_cache
 
 static func glow_texture() -> ImageTexture:
+	if _glow_cache != null:
+		return _glow_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -528,10 +769,12 @@ static func glow_texture() -> ImageTexture:
 				var a: float = pow(1.0 - d, 2.2)
 				img.set_pixel(x, y, Color(1, 0.97, 0.86, a * 0.85))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_glow_cache = ImageTexture.create_from_image(img)
+	return _glow_cache
 
 static func ball_texture() -> ImageTexture:
-
+	if _ball_cache != null:
+		return _ball_cache
 
 	var w: = 64
 	var h: = 64
@@ -545,9 +788,12 @@ static func ball_texture() -> ImageTexture:
 			img.set_pixel(x, (int(y1) + dy + h) % h, Color("#f7ffe0"))
 			img.set_pixel(x, (int(y2) + dy + h) % h, Color("#f7ffe0"))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_ball_cache = ImageTexture.create_from_image(img)
+	return _ball_cache
 
 static func shadow_texture() -> ImageTexture:
+	if _shadow_cache != null:
+		return _shadow_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -559,9 +805,12 @@ static func shadow_texture() -> ImageTexture:
 				var a: float = clamp(1.0 - d, 0.0, 1.0)
 				img.set_pixel(x, y, Color(0, 0, 0, a * a * 0.85))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_shadow_cache = ImageTexture.create_from_image(img)
+	return _shadow_cache
 
 static func ring_texture() -> ImageTexture:
+	if _ring_cache != null:
+		return _ring_cache
 	var s: = 128
 	var img: = Image.create(s, s, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -580,12 +829,18 @@ static func ring_texture() -> ImageTexture:
 			var shade: float = 0.85 if halo > ring else 1.0
 			img.set_pixel(x, y, Color(shade, shade, shade, clampf(a, 0.0, 1.0)))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_ring_cache = ImageTexture.create_from_image(img)
+	return _ring_cache
 
 static func sky_panorama() -> ImageTexture:
-
-	var w: = 2048
-	var h: = 1024
+	if _sky_cache != null:
+		return _sky_cache
+	# Antes 2048x1024: el cielo es un degradado con nubes suaves, no necesita
+	# 2 Mpx. A 1024x512 se generan 4 veces menos píxeles (y las nubes, con
+	# radios en función de w, se escalan solas). La proporción 2:1 se mantiene,
+	# así que PanoramaSkyMaterial lo recibe igual.
+	var w: = 1024
+	var h: = 512
 	var img: = Image.create(w, h, false, Image.FORMAT_RGBA8)
 	var top: = Color("#2f6fc4")
 	var hor: = Color("#9ec0e8")
@@ -616,4 +871,5 @@ static func sky_panorama() -> ImageTexture:
 					var old: = img.get_pixel(px, py)
 					img.set_pixel(px, py, old.lerp(Color(1, 1, 1, 1), a))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	_sky_cache = ImageTexture.create_from_image(img)
+	return _sky_cache

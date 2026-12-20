@@ -4,6 +4,16 @@ extends RefCounted
 const L: = 23.77
 const NZ: = L / 2.0
 
+# Caché de arranque (v3): _fbx_figure duplica la biblioteca tennis_anims
+# (1,1 MB) y remapea cada pista en cada oficial de cada partido (~270 ms
+# por oficial). El resultado solo depende del esqueleto: se comparte
+# entre oficiales y partidos. La biblioteca es de solo lectura durante
+# la reproducción (el estado va en cada AnimationPlayer).
+static var _tennis_lib_cache: Dictionary = {}
+# La biblioteca de origen hay que retenerla: load() la libera si nadie
+# guarda la referencia y cada oficial volvía a parsear el .tres (251 ms).
+static var _tennis_source_lib: AnimationLibrary = null
+
 static func _mat(color: Color, rough: float = 0.85) -> StandardMaterial3D:
 	var m: = StandardMaterial3D.new()
 	m.albedo_color = color
@@ -111,29 +121,43 @@ static func _fbx_figure(model: String, shirt: Color, pants: Color, skin: Color, 
 	inst.scale = Vector3.ONE * 0.806
 	var ap: AnimationPlayer = inst.find_child("AnimationPlayer", true, false)
 	if ResourceLoader.exists("res://models/tennis_anims.tres"):
-		var tl: AnimationLibrary = load("res://models/tennis_anims.tres")
+		if _tennis_source_lib == null:
+			_tennis_source_lib = load("res://models/tennis_anims.tres") as AnimationLibrary
+		var tl: AnimationLibrary = _tennis_source_lib
 
 		var fixed: = AnimationLibrary.new()
 		var sk0: = inst.find_child("Skeleton3D", true, false) as Skeleton3D
-		for an in tl.get_animation_list():
-			var an_res: Animation = tl.get_animation(an).duplicate()
-			if sk0 != null:
-				var skp: String = str(ap.get_node(ap.root_node).get_path_to(sk0))
-				for ti in an_res.get_track_count():
-					var tp: = str(an_res.track_get_path(ti))
-					var bone: String = tp.get_slice(":", 1) if ":" in tp else ""
-					if bone != "" and sk0.find_bone(bone) < 0:
-						var alt: String = bone.replace(".", "_")
-						if alt.begins_with("Fist"):
-							alt = "Wrist" + alt.trim_prefix("Fist")
-						if bone == "Body" and sk0.find_bone("Body_2") >= 0:
-							alt = "Body_2"
-						if sk0.find_bone(alt) >= 0:
-							bone = alt
-					if bone != "":
-						an_res.track_set_path(ti, NodePath(skp + ":" + bone))
-			fixed.add_animation(an, an_res)
-		ap.add_animation_library("tennis", fixed)
+		var _lib_key: String = ""
+		if sk0 != null:
+			var _skp: String = str(ap.get_node(ap.root_node).get_path_to(sk0))
+			var _bones: = PackedStringArray()
+			for _bi in sk0.get_bone_count():
+				_bones.append(sk0.get_bone_name(_bi))
+			_lib_key = _skp + "|" + ",".join(_bones)
+		if _lib_key != "" and _tennis_lib_cache.has(_lib_key):
+			ap.add_animation_library("tennis", _tennis_lib_cache[_lib_key])
+		else:
+			for an in tl.get_animation_list():
+				var an_res: Animation = tl.get_animation(an).duplicate()
+				if sk0 != null:
+					var skp: String = str(ap.get_node(ap.root_node).get_path_to(sk0))
+					for ti in an_res.get_track_count():
+						var tp: = str(an_res.track_get_path(ti))
+						var bone: String = tp.get_slice(":", 1) if ":" in tp else ""
+						if bone != "" and sk0.find_bone(bone) < 0:
+							var alt: String = bone.replace(".", "_")
+							if alt.begins_with("Fist"):
+								alt = "Wrist" + alt.trim_prefix("Fist")
+							if bone == "Body" and sk0.find_bone("Body_2") >= 0:
+								alt = "Body_2"
+							if sk0.find_bone(alt) >= 0:
+								bone = alt
+						if bone != "":
+							an_res.track_set_path(ti, NodePath(skp + ":" + bone))
+				fixed.add_animation(an, an_res)
+			if _lib_key != "":
+				_tennis_lib_cache[_lib_key] = fixed
+			ap.add_animation_library("tennis", fixed)
 	var stack: = [inst]
 	while stack.size() > 0:
 		var n = stack.pop_back()
@@ -228,9 +252,12 @@ static func _figure(shirt_c: Color, skin_c: Color, shorts_c: Color, pose: String
 				pass
 	return root
 
-static func build(surface: String, day_v = false) -> Node3D:
+static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 
 	var tod: int = (0 if day_v else 1) if day_v is bool else int(day_v)
+	# Calidad gráfica: 0 Baja, 1 Media, 2 Alta (por defecto, como hasta ahora).
+	# Baja: sin glow ni SSAO y focos de noche sin sombra. Media: sin glow.
+	var q: int = clampi(quality, 0, 2)
 	var root: = Node3D.new()
 	root.name = "Court"
 
@@ -436,7 +463,7 @@ static func build(surface: String, day_v = false) -> Node3D:
 	var stand_dark: = _mat(Color("#070c17"))
 	var crowd_mat: = StandardMaterial3D.new()
 	crowd_mat.albedo_texture = TexGen.tier_texture()
-	crowd_mat.albedo_color = Color(0.40, 0.42, 0.48) if tod == 1 else Color(0.6, 0.61, 0.66)
+	crowd_mat.albedo_color = Color(0.52, 0.54, 0.60) if tod == 1 else Color(0.6, 0.61, 0.66)
 	crowd_mat.uv1_scale = Vector3(1, 1, 1)
 	crowd_mat.roughness = 1.0
 	crowd_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -675,14 +702,14 @@ static func build(surface: String, day_v = false) -> Node3D:
 		# dejaba todo plano y con aspecto de plástico.
 		e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		e.ambient_light_color = Color("#34456a")
-		e.ambient_light_energy = 0.90
+		e.ambient_light_energy = 0.68
 	else:
 		e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 		e.ambient_light_energy = (0.72 if surface == "clay" else 0.42) if tod == 0 else 0.95
 	# ACES mantiene los focos y las líneas blancas sin quemar los colores.
 	e.tonemap_mode = Environment.TONE_MAPPER_ACES
 	e.tonemap_exposure = (1.02 if tod == 0 else (1.10 if tod == 2 else 1.12))
-	e.glow_enabled = true
+	e.glow_enabled = q >= 2
 	e.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	if tod == 1:
 		e.glow_intensity = 0.42
@@ -706,7 +733,9 @@ static func build(surface: String, day_v = false) -> Node3D:
 		e.adjustment_contrast = 1.05
 		e.adjustment_saturation = 1.04
 	# Oclusión ambiental: pies, red y objetos dejan de parecer flotando.
-	e.ssao_enabled = true
+	# En Media ya no compensa: es un pase a pantalla completa y la escena
+	# queda asentada por las sombras falsas. Solo Alta lo mantiene.
+	e.ssao_enabled = q >= 2
 	e.ssao_radius = 1.15
 	e.ssao_intensity = (1.4 if tod == 1 else 1.1)
 	e.ssao_power = 1.45
@@ -726,7 +755,7 @@ static func build(surface: String, day_v = false) -> Node3D:
 	sun.light_angular_distance = 1.0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.directional_shadow_blend_splits = true
-	sun.directional_shadow_max_distance = 60.0
+	sun.directional_shadow_max_distance = 60.0 if q >= 2 else 30.0
 	sun.shadow_bias = 0.03
 	sun.shadow_normal_bias = 1.4
 	root.add_child(sun)
@@ -744,9 +773,9 @@ static func build(surface: String, day_v = false) -> Node3D:
 				spot.spot_range = 52.0
 				spot.spot_angle = 62.0
 				spot.spot_attenuation = 0.85
-				spot.light_energy = 2.3
+				spot.light_energy = 2.6
 				spot.light_color = Color("#fff6e4")
-				spot.shadow_enabled = true
+				spot.shadow_enabled = q >= 2
 				spot.shadow_bias = 0.02
 				spot.shadow_normal_bias = 0.9
 				spot.shadow_blur = 0.7
