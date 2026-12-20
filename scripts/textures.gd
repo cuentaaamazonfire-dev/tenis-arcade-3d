@@ -26,6 +26,11 @@ const BASES_REALES: = {
 }
 static var _base_cache: = {}
 static var _mapas_cache: = {}
+# Factores de tinte por píxel de la base real (256x256), precalculados una
+# vez por superficie: _tinte_real se llama por cada píxel de la pista y
+# antes hacía get_pixel + luminancia + dos búsquedas de diccionario en
+# cada llamada. El factor es el mismo número de antes, solo se guarda.
+static var _tinte_cache: = {}
 # Caché de texturas generadas por partido. court_texture / ground_texture /
 # sky_panorama son deterministas (semilla fija) y se regeneraban píxel a
 # píxel en cada partido, en el hilo principal y sin hilos en web: ese era el
@@ -67,17 +72,28 @@ static func _base_real(surface: String) -> Array:
 	return _base_cache[surface]
 
 static func _tinte_real(surface: String, x: float, z: float, objetivo: Color) -> Color:
-	var base: = _base_real(surface)
-	if base.is_empty():
-		return objetivo
-	var img: Image = base[0]
-	var iw: = img.get_width()
-	var tm: float = BASES_REALES[surface].tile_m
+	var entry: Array = _tinte_cache.get(surface, [])
+	if entry.is_empty():
+		var base: = _base_real(surface)
+		if base.is_empty():
+			return objetivo
+		var img: Image = base[0]
+		var iw0: = img.get_width()
+		var ih0: = img.get_height()
+		var mean: float = maxf(base[1], 0.05)
+		var factors: = PackedFloat32Array()
+		factors.resize(iw0 * ih0)
+		for py in ih0:
+			for px in iw0:
+				var c: = img.get_pixel(px, py)
+				factors[py * iw0 + px] = (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / mean
+		entry = [factors, iw0, ih0, float(BASES_REALES[surface].tile_m)]
+		_tinte_cache[surface] = entry
+	var iw: int = entry[1]
+	var tm: float = entry[3]
 	var u: = int(fposmod(x / tm * iw, iw))
-	var v: = int(fposmod((z + 4.0) / tm * iw, img.get_height()))
-	var c: = img.get_pixel(u, v)
-	var lum: = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
-	var f: = lum / maxf(base[1], 0.05)
+	var v: = int(fposmod((z + 4.0) / tm * iw, int(entry[2])))
+	var f: float = entry[0][v * iw + u]
 	return Color(minf(objetivo.r * f, 1.0), minf(objetivo.g * f, 1.0), minf(objetivo.b * f, 1.0))
 
 static func _mapas_reales(surface: String) -> Array:
@@ -180,9 +196,14 @@ static func court_texture(surface: String, night: bool = false) -> ImageTexture:
 	rng.seed = 7
 	if surface == "clay":
 		# Base de tierra real teñida; el ruido mineral queda solo como variación
-		# suave de tono y el desgaste de las calles.
-		var sw: = 512
-		var sh: = 1024
+		# suave de tono y el desgaste de las calles. Se genera a 256x512
+		# como hierba y dura (antes 512x1024: cuatro veces más píxeles y
+		# la pista de tierra tardaba ~3,9 s en generarse en nativo, el
+		# grueso de la espera al arrancar un partido de Torneo en arcilla).
+		# Luego se escala a 1024x2048 y las líneas se dibujan a tamaño
+		# completo, así que solo el grano mineral queda algo más suave.
+		var sw: = 256
+		var sh: = 512
 		var soil: = Image.create(sw, sh, false, Image.FORMAT_RGBA8)
 		for sy in sh:
 			var zz: float = -4.0 + float(sy) / sh * 31.37
@@ -368,16 +389,27 @@ static func _hash2(x: int, y: int) -> float:
 	return float((n ^ (n >> 16)) & 0x7fffffff) / float(0x7fffffff)
 
 static func _vnoise(x: float, y: float) -> float:
+	# Mismo ruido de siempre, con el hash en línea: se llama tres veces
+	# por píxel al generar la pista y las cuatro llamadas a _hash2 por
+	# muestra eran buena parte del tiempo de arranque del partido.
 	var xi: int = int(floor(x))
 	var yi: int = int(floor(y))
 	var xf: float = x - xi
 	var yf: float = y - yi
 	var u: float = xf * xf * (3.0 - 2.0 * xf)
 	var v: float = yf * yf * (3.0 - 2.0 * yf)
-	var a: float = _hash2(xi, yi)
-	var b: float = _hash2(xi + 1, yi)
-	var c: float = _hash2(xi, yi + 1)
-	var d: float = _hash2(xi + 1, yi + 1)
+	var n1: int = xi * 374761393 + yi * 668265263
+	n1 = (n1 ^ (n1 >> 13)) * 1274126177
+	var a: float = float((n1 ^ (n1 >> 16)) & 0x7fffffff) / float(0x7fffffff)
+	var n2: int = (xi + 1) * 374761393 + yi * 668265263
+	n2 = (n2 ^ (n2 >> 13)) * 1274126177
+	var b: float = float((n2 ^ (n2 >> 16)) & 0x7fffffff) / float(0x7fffffff)
+	var n3: int = xi * 374761393 + (yi + 1) * 668265263
+	n3 = (n3 ^ (n3 >> 13)) * 1274126177
+	var c: float = float((n3 ^ (n3 >> 16)) & 0x7fffffff) / float(0x7fffffff)
+	var n4: int = (xi + 1) * 374761393 + (yi + 1) * 668265263
+	n4 = (n4 ^ (n4 >> 13)) * 1274126177
+	var d: float = float((n4 ^ (n4 >> 16)) & 0x7fffffff) / float(0x7fffffff)
 	return lerpf(lerpf(a, b, u), lerpf(c, d, u), v)
 
 static func ground_texture(surface: String, night: bool = false) -> ImageTexture:
