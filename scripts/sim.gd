@@ -83,8 +83,8 @@ class Player extends RefCounted:
 	var buffered_lob_y: = 0.0
 	var buffered_drop_t: = 0.0
 
+	var contact_y := 1.0
 	var hit_side: = "fore"
-	var contact_y: = 1.0  # altura del ultimo contacto, para la pose en bolas bajas
 
 
 	var split_t: = 0.0
@@ -683,8 +683,8 @@ func do_hit(e: Player, kind: String, ai: bool, short_drive: bool = false) -> voi
 		state_t = 0.0
 		ball.serving = false
 		serve_stage = "rally"
+	var contact_h := ball.y
 	var in_spd: = Vector3(ball.vx, ball.vy, ball.vz).length()
-	var contact_h: float = ball.y  # altura de contacto, antes de que launch() reescriba ball.y
 	var stretch: = maxf(0.0, dx - 0.8) + maxf(0.0, dz - 0.8)
 
 
@@ -831,7 +831,11 @@ func do_hit(e: Player, kind: String, ai: bool, short_drive: bool = false) -> voi
 	if kind == "drive":
 		nc_floor = 1.02
 	elif kind == "slice":
-		nc_floor = 1.07
+		# El cortado del jugador (B desde el fondo) tiene que pasar bajo
+		# rozando la red, pero con margen para no comérsela al salir de
+		# media pista con contacto bajo: suelo de 1,12 m sobre una red
+		# de 0,95. El de la IA conserva su trayectoria de siempre.
+		nc_floor = 1.07 if ai else 1.12
 	elif kind == "drop" or kind == "volley":
 		nc_floor = 1.0
 	elif kind == "smash":
@@ -975,7 +979,17 @@ func do_hit(e: Player, kind: String, ai: bool, short_drive: bool = false) -> voi
 			_tmin = 0.12
 		_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, _lo, _hi, _tmin, 2.2)
 	if kind == "slice":
-		_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, 30.0, 34.5, 0.12, 2.2)
+		# A 30 m/s el cortado del jugador salía globo: cruzaba la red
+		# 0,74 m por encima desde el fondo, más alto que un drive.
+		# Con contacto limpio va más tendido (37-40, aún por debajo del
+		# drive) y cruza a 0,16-0,30 m; forzado o estirado flota más,
+		# como un cortado defensivo de verdad. La IA no cambia.
+		if ai:
+			_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, 30.0, 34.5, 0.12, 2.2)
+		elif dx > 1.15 or move_q > 1.05 or contact_h <= 0.85:
+			_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, 33.5, 36.5, 0.12, 2.2)
+		else:
+			_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, 37.0, 40.0, 0.12, 2.2)
 	if kind in ["drive", "slice", "volley", "smash"]:
 		var _floor_sp: float = Vector3(ball.vx, ball.vy, ball.vz).length()
 		# El cortado del jugador no lleva el suelo de velocidad del drive:

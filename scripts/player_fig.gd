@@ -1416,8 +1416,6 @@ func update_from_sim(e, dt: float) -> void:
 			# con la misma regla de altura que el pase principal.
 			_sync_mocap_feet()
 			_ground_final_pose(eff_sp < 0.4 or state.begins_with("mocap/"))
-	_apply_low_ball_flexion(e)
-	_place_racket(dt)
 	_guard_preparation_racket(e)
 	_update_left_bridge()
 	if not _closed_left.visible:
@@ -1523,83 +1521,6 @@ func _serve_wait_feet() -> void:
 	skel.force_update_all_bone_transforms()
 
 # Medir tras los ajustes. skel.global_transform ya contiene la figura.
-# Flexion en bolas bajas, en el pase FINAL de update_from_sim.
-# En _update_pose no sirve: _articulated_ground reconstruye la pose
-# desde el clip (borra rodillas y cintura) y _ground_final_pose
-# reasienta los pies (anula cualquier bajada de pelvis via position.y).
-# Medido el 2026-12-19: huesos identicos a main. Aqui se baja todo el
-# esqueleto y las piernas se replantan por IK sobre los pies que ya
-# tenia la pose: pelvis abajo, rodillas flexionadas, pies quietos.
-# Solo pose: la simulacion y el contacto de raqueta no cambian (la
-# raqueta se recoloca despues, en la mano ya bajada).
-func _apply_low_ball_flexion(e) -> void:
-	if skel == null or e.swing <= 0.0 or celeb_t > 0.0:
-		return
-	if e.kind in ["serve", "smash", "lob", "toplob"]:
-		return
-	if (e.get("dive_t") != null and e.dive_t > 0.0) or (e.get("getup_t") != null and e.getup_t > 0.0):
-		return
-	var cy = e.get("contact_y")
-	if cy == null:
-		return
-	var low_k: float = clampf((0.95 - float(cy)) / 0.55, 0.0, 1.0)
-	if low_k <= 0.0:
-		return
-	var kk: float = clampf(1.0 - e.swing / 0.34, 0.0, 1.0)
-	var env: float = clampf(1.0 - absf(kk - CONTACT_K) / 0.53, 0.0, 1.0)
-	var amt: float = low_k * env
-	if amt < 0.02:
-		return
-	# Hasta ~10 cm de pelvis en el contacto mas bajo, en unidades de hueso.
-	var drop: float = (0.04 + 0.06 * low_k) * env / CHAR_SCALE
-	var feet: Dictionary = {}
-	for side in ["L", "R"]:
-		var foot: int = skel.find_bone(_bone_name(skel, "Foot." + side))
-		if foot >= 0:
-			feet[side] = _current_global_pose(foot)
-	# Manos: la trayectoria de la raqueta no cambia, el cuerpo se agacha
-	# alrededor de ella. Sin esto la raqueta bajaria ~10 cm y dejaria de
-	# encontrarse con la bola en el contacto ya ajustado.
-	var hands: Dictionary = {}
-	for side in ["L", "R"]:
-		var wrist: int = skel.find_bone(_bone_name(skel, "Wrist." + side))
-		var elbow: int = skel.find_bone(_bone_name(skel, "LowerArm." + side))
-		if wrist >= 0 and elbow >= 0:
-			hands[side] = [_current_global_pose(wrist), _current_global_pose(elbow).origin]
-	for bi in skel.get_bone_count():
-		var pose: Transform3D = _current_global_pose(bi)
-		pose.origin.y -= drop
-		_pose_overrides[bi] = pose
-	for side in ["L", "R"]:
-		if not feet.has(side):
-			continue
-		var hip: int = skel.find_bone(_bone_name(skel, "UpperLeg." + side))
-		var knee: int = skel.find_bone(_bone_name(skel, "LowerLeg." + side))
-		var foot: int = skel.find_bone(_bone_name(skel, "Foot." + side))
-		if hip < 0 or knee < 0 or foot < 0:
-			continue
-		# Polo hacia delante: la rodilla flexiona hacia la red, no de lado.
-		var pole: Vector3 = _current_global_pose(knee).origin + Vector3(0.0, 0.0, 0.35)
-		_contact_limb(hip, knee, foot, (feet[side] as Transform3D).origin, pole)
-		_pose_overrides[foot] = feet[side]
-	# Algo de cintura, menos de la mitad que la reverencia antigua:
-	# agacharse con las piernas, no doblarse por la mitad.
-	for bn in ["Abdomen", "Torso"]:
-		var bi: int = skel.find_bone(bn)
-		if bi >= 0:
-			var g: Transform3D = _current_global_pose(bi)
-			var q: Quaternion = g.basis.get_rotation_quaternion()
-			_contact_set_branch(bi, Transform3D(Basis(q * Quaternion(Vector3.RIGHT, 0.45 * 0.2 * amt)), g.origin))
-	for side in ["L", "R"]:
-		if hands.has(side):
-			_contact_arm(side, (hands[side][0] as Transform3D).origin, hands[side][1], 1.0)
-			var wrist: int = skel.find_bone(_bone_name(skel, "Wrist." + side))
-			var wp: Transform3D = _current_global_pose(wrist)
-			_contact_set_branch(wrist, Transform3D((hands[side][0] as Transform3D).basis, wp.origin))
-	for bi in _pose_overrides:
-		skel.set_bone_global_pose_override(bi, _pose_overrides[bi], 1.0, true)
-	skel.force_update_all_bone_transforms()
-
 func _ground_final_pose(allow_lower: bool) -> void:
 	if skel == null:
 		return
@@ -1933,14 +1854,11 @@ func _update_pose(e, dt: float) -> void:
 
 
 
-		# Bola baja: manda la altura de CONTACTO, no la de la bola ya
-		# lanzada. La flexion visible va en el pase final
-		# (_apply_low_ball_flexion): aqui _articulated_ground reconstruye
-		# la pose desde el clip y la borraria. Solo queda algo de cintura.
-		# (La flexion en bolas bajas va entera en el pase final
-		# _apply_low_ball_flexion, con la altura de contacto: aqui
-		# _articulated_ground reconstruye la pose y la borraria, y una
-		# cintura previa desplazaba la mano antes de reanclarla.)
+		var by: float = e.get("ball_y") if e.get("ball_y") != null else 1.0
+		var low_k: float = clampf((0.95 - by) / 0.55, 0.0, 1.0)
+		if low_k > 0.0:
+			var env: float = clampf(1.0 - absf(kk - 0.47) / 0.53, 0.0, 1.0)
+			_bend_torso(low_k * env)
 		if e.kind == "lob" or e.kind == "toplob" or e.kind == "drop":
 
 
@@ -2836,6 +2754,7 @@ func _articulated_ground(e, dt: float) -> void:
 	skel.force_update_all_bone_transforms()
 	_pose_air *= 1.0-weight
 	_ground_final_pose(true)
+	_apply_low_contact_pose(e)
 	var source_wrist:Vector3=_current_global_pose(racket_hand_idx).origin
 	var contact_preview: bool = not stroke and approach_active and approach_time < 0.25
 	if (stroke and has_visual_contact) or contact_preview:
@@ -3030,6 +2949,29 @@ func _articulated_ground(e, dt: float) -> void:
 	for bi in _pose_overrides: skel.set_bone_global_pose_override(bi,_pose_overrides[bi],1.0,true)
 	skel.force_update_all_bone_transforms()
 	_place_racket(dt)
+
+func _apply_low_contact_pose(e) -> void:
+	# Trabajar sobre la pose articulada, antes de ajustar la raqueta al contacto.
+	# Mantener las zapatillas donde las dejo la animacion en este fotograma.
+	if not has_visual_contact or e.swing <= 0.0 or e.get("contact_y") == null:
+		return
+	var low := clampf((0.95 - float(e.contact_y)) / 0.55, 0.0, 1.0)
+	if low <= 0.0:
+		return
+	var phase := clampf(1.0 - e.swing / 0.34, 0.0, 1.0)
+	var envelope := clampf(1.0 - absf(phase - 0.47) / 0.53, 0.0, 1.0)
+	if envelope <= 0.001:
+		return
+	var feet: Dictionary = {}
+	for side in ["L", "R"]:
+		feet[side] = _current_global_pose(skel.find_bone("Foot_" + side))
+	var drop_m := (0.04 + 0.06 * low) * envelope * smoothstep(0.0, 0.16, low)
+	var drop := skel.global_transform.basis.inverse() * Vector3(0.0, -drop_m, 0.0)
+	_contact_shift_branch(skel.find_bone("Body"), drop)
+	_replant_feet(feet)
+	var abdomen := skel.find_bone("Abdomen")
+	var torso := _current_global_pose(abdomen)
+	_contact_set_branch(abdomen, Transform3D(Basis(Vector3.RIGHT, 0.12 * low * envelope) * torso.basis, torso.origin))
 
 func _replant_feet(feet: Dictionary) -> void:
 	for side in ["L","R"]:
