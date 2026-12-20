@@ -34,19 +34,6 @@ var _skin_bind: Dictionary = {}
 var _pose_overrides: Dictionary = {}
 var _bone_branches: Array[PackedInt32Array] = []
 
-# Cachés de arranque (v3): _init duplica bibliotecas de animación y
-# reconstruye mallas en cada partido, siempre con el mismo modelo y los
-# mismos desplazamientos de brazos: el resultado es idéntico entre
-# partidos. Lo cacheado es de solo lectura durante el partido (las poses
-# van por instancia) y nunca se muta por partido.
-static var _rebalanced_libs: Dictionary = {}
-static var _rebalanced_meshes: Dictionary = {}
-static var _rebalanced_skins: Dictionary = {}
-static var _smooth_mesh_cache: Dictionary = {}
-static var _shorts_src: Array = []
-static var _shorts_cache: Dictionary = {}
-static var _foot_points_cache: Dictionary = {}
-
 static func _mat(color: Color) -> StandardMaterial3D:
 	var m: = StandardMaterial3D.new()
 	m.albedo_color = color
@@ -202,22 +189,15 @@ func _init(look: int, is_player0: bool) -> void :
 
 
 	if ResourceLoader.exists("res://models/mocap_anims_mm.tres"):
-		if _rebalanced_libs.has("mocap"):
-			ap.add_animation_library("mocap", _rebalanced_libs["mocap"])
-		else:
-			ap.add_animation_library("mocap", _remap_library(load("res://models/mocap_anims_mm.tres"), skel))
+		ap.add_animation_library("mocap", _remap_library(load("res://models/mocap_anims_mm.tres"), skel))
 	# Las zancadas importadas son acciones de una sola vez. Repetir solo
 	# locomocion y reposo; saques, golpes y reacciones deben acabar.
-	if _rebalanced_libs.has(""):
-		ap.remove_animation_library("")
-		ap.add_animation_library("", _rebalanced_libs[""])
-	else:
-		var base_lib: AnimationLibrary = ap.get_animation_library("").duplicate(true)
-		ap.remove_animation_library("")
-		ap.add_animation_library("", base_lib)
-		for nm in ["Idle", "Idle_Sword", "Idle_Neutral", "Run", "Run_Left", "Run_Right", "Run_Back", "Walk"]:
-			if base_lib.has_animation(nm):
-				base_lib.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
+	var base_lib: AnimationLibrary = ap.get_animation_library("").duplicate(true)
+	ap.remove_animation_library("")
+	ap.add_animation_library("", base_lib)
+	for nm in ["Idle", "Idle_Sword", "Idle_Neutral", "Run", "Run_Left", "Run_Right", "Run_Back", "Walk"]:
+		if base_lib.has_animation(nm):
+			base_lib.get_animation(nm).loop_mode = Animation.LOOP_LINEAR
 	# La pose de reposo del Skeleton incluye una pose importada distinta del
 	# bind de la piel. Los zapatos deben reconstruirse desde el bind real.
 	for mesh in skel.find_children("*", "MeshInstance3D", true, false):
@@ -243,11 +223,6 @@ func _init(look: int, is_player0: bool) -> void :
 # Shoe geometry in each foot bone's skin-bind space, measured once.
 var _foot_points: Dictionary = {}
 func _cache_foot_geometry() -> void:
-	# La geometría de los pies solo depende del modelo y de _skin_bind
-	# (idéntico en todos los personajes): se mide una vez por sesión.
-	if not _foot_points_cache.is_empty():
-		_foot_points = _foot_points_cache
-		return
 	for mi in skel.find_children("*","MeshInstance3D",true,false):
 		if mi.skin==null: continue
 		var bone_map: Array = []
@@ -268,7 +243,6 @@ func _cache_foot_geometry() -> void:
 					if bone<0 or not skel.get_bone_name(bone).begins_with("Foot_") or weights[vi*per+k]<0.999: continue
 					if not _foot_points.has(bone): _foot_points[bone]=PackedVector3Array()
 					_foot_points[bone].append(_skin_bind[bone].affine_inverse()*vertices[vi])
-	_foot_points_cache = _foot_points
 
 var ankle_bones: Array = []
 
@@ -342,32 +316,21 @@ func _transplant_shorts() -> void :
 
 	if not ResourceLoader.exists(SHORTS_MODEL):
 		return
-	if _shorts_src.is_empty():
-		var donor0: = (load(SHORTS_MODEL) as PackedScene).instantiate()
-		var src0: = donor0.find_child("Casual_Legs", true, false) as MeshInstance3D
-		if src0 == null:
-			donor0.queue_free()
-			return
-		_shorts_src = [src0.mesh, src0.skin]
-		donor0.queue_free()
-	var src_mesh: Mesh = _shorts_src[0]
-	var src_skin: Skin = _shorts_src[1]
+	var donor: = (load(SHORTS_MODEL) as PackedScene).instantiate()
+	var src: = donor.find_child("Casual_Legs", true, false) as MeshInstance3D
 	var old: = skel.get_node_or_null("Casual2_Legs") as MeshInstance3D
-	if old == null:
+	if src == null or old == null:
+		donor.queue_free()
 		return
 	var legs: = MeshInstance3D.new()
 	legs.name = "Shorts_Legs"
-	# El pantalón afilado es determinista para la misma malla de origen.
-	if _shorts_cache.has(src_mesh):
-		legs.mesh = _shorts_cache[src_mesh]
-	else:
-		legs.mesh = _shorts_tapered(src_mesh)
-		_shorts_cache[src_mesh] = legs.mesh
-	legs.skin = src_skin
+	legs.mesh = _shorts_tapered(src.mesh)
+	legs.skin = src.skin
 	legs.skeleton = NodePath("..")
 	legs.cast_shadow = old.cast_shadow
 	skel.add_child(legs)
 	old.queue_free()
+	donor.queue_free()
 
 const SMOOTH_ANGLE_DEG: = 72.0
 
@@ -380,14 +343,7 @@ func _smooth_body_meshes() -> void:
 		var m: = mi as MeshInstance3D
 		if m.skin == null or m.mesh == null:
 			continue
-		# La malla reequilibrada es la misma en todos los partidos (caché
-		# de _rebalance_arms), así que el suavizado también se comparte.
-		if _smooth_mesh_cache.has(m.mesh):
-			m.mesh = _smooth_mesh_cache[m.mesh]
-			continue
-		var sm: Mesh = smooth_mesh(m.mesh, SMOOTH_ANGLE_DEG)
-		_smooth_mesh_cache[m.mesh] = sm
-		m.mesh = sm
+		m.mesh = smooth_mesh(m.mesh, SMOOTH_ANGLE_DEG)
 
 # Cara: anade a la malla de la cabeza (misma piel de huesos, peso 1 al hueso Head) esclerotica,
 # iris, pupila, brillo y boca. Solo geometria nueva y materiales propios; no cambia huesos ni poses.
@@ -415,13 +371,6 @@ func _enhance_face() -> void:
 	var hm: = skel.get_node_or_null("Casual2_Head") as MeshInstance3D
 	if hm == null or hm.mesh == null:
 		return
-	# La malla de la cabeza es compartida con otros PlayerFig por la caché
-	# de suavizado (v3): duplicarla antes de añadirle los ojos, o el
-	# segundo personaje acumularía las superficies de la cara.
-	var am0: = hm.mesh as ArrayMesh
-	if am0 == null:
-		return
-	hm.mesh = am0.duplicate()
 	var am: = hm.mesh as ArrayMesh
 	if am == null or am.get_surface_count() < 5:
 		return
@@ -1467,6 +1416,7 @@ func update_from_sim(e, dt: float) -> void:
 			# con la misma regla de altura que el pase principal.
 			_sync_mocap_feet()
 			_ground_final_pose(eff_sp < 0.4 or state.begins_with("mocap/"))
+	_video_rally_layer(e, dt)
 	_guard_preparation_racket(e)
 	_update_left_bridge()
 	if not _closed_left.visible:
@@ -1881,28 +1831,23 @@ func _update_pose(e, dt: float) -> void:
 
 
 
-		# Dinamica del golpe: el contacto cae en elapsed = 0 (v3). La
-		# simulación resuelve el golpe y pone e.swing = 0.34 en el mismo
-		# instante en que la bola sale: antes la raqueta llegaba al
-		# contacto en k = CONTACT_K (0,16 s tarde) y golpeaba el aire.
-		# El windup ya se jugó antes del golpe en la rama de windup
-		# (hasta sc[1]); el swing es contacto + follow-through con el
-		# mismo easing de antes (pow 1.6 antes del contacto, 2.2 después).
-		var ck: float = 0.0
+		# Dinamica del golpe: preparacion pausada, aceleracion hasta el contacto
+		# (k = CONTACT_K) y follow-through que sale rapido y termina suave.
+		# tau(CONTACT_K) coincide con el mapeo anterior para no desplazar el contacto.
 		if sc[0] == "articulated/Servicio":
-			# Smash: mismo clip que el saque, contacto en elapsed = 0 y
-			# follow-through con el easing del saque.
-			tau = lerpf(SERVE_TAU_CONTACT, SERVE_TAU_END, 1.0 - pow(1.0 - kk, 2.0))
+			# Smash: mismo clip que el saque, mismo contacto medido y mismo arreglo
+			# de la reverencia.
+			tau = _serve_tau(kk)
 		else:
 			var span: float = sc[2] - sc[1]
 			# Ancla de contacto: sc[3] opcional fija el tau de contacto del clip;
 			# sin el se conserva el reparto historico (ease_out_cubic(CONTACT_K)).
 			var e0: float = (float(sc[3]) - sc[1]) / span if sc.size() > 3 else _ease_out_cubic(CONTACT_K)
-			if kk <= ck:
-				var x: float = kk / maxf(ck, 0.001)
+			if kk <= CONTACT_K:
+				var x: float = kk / CONTACT_K
 				tau = sc[1] + span * e0 * pow(x, 1.6)
 			else:
-				var y: float = (kk - ck) / (1.0 - ck)
+				var y: float = (kk - CONTACT_K) / (1.0 - CONTACT_K)
 				tau = sc[1] + span * (e0 + (1.0 - e0) * (1.0 - pow(1.0 - y, 2.2)))
 		_play_seek(sc[0], tau)
 		if sc[0] == "articulated/Servicio":
@@ -1913,9 +1858,7 @@ func _update_pose(e, dt: float) -> void:
 		var by: float = e.get("ball_y") if e.get("ball_y") != null else 1.0
 		var low_k: float = clampf((0.95 - by) / 0.55, 0.0, 1.0)
 		if low_k > 0.0:
-			# La flexión llega al máximo en el contacto (kk = 0, v3) y
-			# se va soltando con el follow-through.
-			var env: float = clampf(1.0 - kk / 0.53, 0.0, 1.0)
+			var env: float = clampf(1.0 - absf(kk - 0.47) / 0.53, 0.0, 1.0)
 			_bend_torso(low_k * env)
 		if e.kind == "lob" or e.kind == "toplob" or e.kind == "drop":
 
@@ -2742,18 +2685,9 @@ func _articulated_ground(e, dt: float) -> void:
 	var clip: String = "articulated/Servicio" if overhead_preparing else ("newback/Reves" if back else "newfore/Derecha")
 	var elapsed: float = _full_stroke_age if stroke else 0.0
 	var contact_tau: float = 0.77 if back else 0.84
-	var anim: Animation = ap.get_animation(clip)
-	var tau: float = lerpf(0.10,contact_tau,clampf(prep,0.0,1.0))
-	if stroke:
-		# Golpe en movimiento (v3): el tau avanzaba lineal
-		# (contact_tau + elapsed * 1.4) y el gesto saltaba de preparación
-		# a contacto sin acelerar. Mismo easing de follow-through que la
-		# rama hold_swing (1 - pow(1 - y, 2.2)): salida rápida y llegada
-		# suave, mismo recorrido total que antes.
-		var _sy: float = clampf(elapsed / 0.34, 0.0, 1.0)
-		var _end_tau: float = minf(anim.length, contact_tau + 0.34 * 1.4)
-		tau = contact_tau + (_end_tau - contact_tau) * (1.0 - pow(1.0 - _sy, 2.2))
+	var tau: float = lerpf(0.10,contact_tau,clampf(prep,0.0,1.0)) if not stroke else contact_tau+elapsed*1.4
 	if overhead_preparing:tau=lerpf(1.15,SERVE_TAU_CONTACT,clampf(prep,0.0,1.0))
+	var anim: Animation = ap.get_animation(clip)
 	var locals: Array[Transform3D] = []
 	for bi in skel.get_bone_count(): locals.append(skel.get_bone_pose(bi))
 	var target: Array[Transform3D] = locals.duplicate()
@@ -2786,20 +2720,6 @@ func _articulated_ground(e, dt: float) -> void:
 	# salir del golpe y las piernas dan un salto >100 grados en un frame.
 	_leg_plant_w=lerpf(_leg_plant_w,plant_target,minf(1.0,dt*6.0))
 	var plant:float=_leg_plant_w
-	# Bolas bajas en movimiento (v3): antes el brazo se estiraba sin bajar
-	# el cuerpo. Bajar la pelvis proporcional a la altura de la bola
-	# (números de _tennis_contact_pose: 0,075 + 0,12 * low) con el máximo
-	# en el contacto y soltándolo en el follow-through. Se baja el target
-	# del root ANTES del bucle de jerarquía para que toda la cadena siga
-	# al root; el IK de piernas de abajo mantiene los pies plantados, así
-	# que la bajada se convierte en flexión de rodillas.
-	if stroke and has_visual_contact and e.kind != "drop" and e.kind != "volley":
-		var _cby: float = e.get("ball_y") if e.get("ball_y") != null else 1.0
-		var _low: float = clampf((1.0 - _cby) / 0.6, 0.0, 1.0)
-		if _low > 0.0:
-			var _root_bi2: int = skel.find_bone(_bone_name(skel, "Root"))
-			var _drop: float = (0.075 + 0.12 * _low) * (1.0 - smoothstep(0.04, 0.16, elapsed))
-			target[_root_bi2].origin.y -= _drop
 	for bi in skel.get_bone_count():
 		var p: int = skel.get_bone_parent(bi)
 		var bn:String=skel.get_bone_name(bi)
@@ -2835,6 +2755,7 @@ func _articulated_ground(e, dt: float) -> void:
 	skel.force_update_all_bone_transforms()
 	_pose_air *= 1.0-weight
 	_ground_final_pose(true)
+	_apply_low_contact_pose(e)
 	var source_wrist:Vector3=_current_global_pose(racket_hand_idx).origin
 	var contact_preview: bool = not stroke and approach_active and approach_time < 0.25
 	if (stroke and has_visual_contact) or contact_preview:
@@ -3030,6 +2951,29 @@ func _articulated_ground(e, dt: float) -> void:
 	skel.force_update_all_bone_transforms()
 	_place_racket(dt)
 
+func _apply_low_contact_pose(e) -> void:
+	# Trabajar sobre la pose articulada, antes de ajustar la raqueta al contacto.
+	# Mantener las zapatillas donde las dejo la animacion en este fotograma.
+	if not has_visual_contact or e.swing <= 0.0 or e.get("contact_y") == null:
+		return
+	var low := clampf((0.95 - float(e.contact_y)) / 0.55, 0.0, 1.0)
+	if low <= 0.0:
+		return
+	var phase := clampf(1.0 - e.swing / 0.34, 0.0, 1.0)
+	var envelope := clampf(1.0 - absf(phase - 0.47) / 0.53, 0.0, 1.0)
+	if envelope <= 0.001:
+		return
+	var feet: Dictionary = {}
+	for side in ["L", "R"]:
+		feet[side] = _current_global_pose(skel.find_bone("Foot_" + side))
+	var drop_m := (0.04 + 0.06 * low) * envelope * smoothstep(0.0, 0.16, low)
+	var drop := skel.global_transform.basis.inverse() * Vector3(0.0, -drop_m, 0.0)
+	_contact_shift_branch(skel.find_bone("Body"), drop)
+	_replant_feet(feet)
+	var abdomen := skel.find_bone("Abdomen")
+	var torso := _current_global_pose(abdomen)
+	_contact_set_branch(abdomen, Transform3D(Basis(Vector3.RIGHT, 0.12 * low * envelope) * torso.basis, torso.origin))
+
 func _replant_feet(feet: Dictionary) -> void:
 	for side in ["L","R"]:
 		var hip:int=skel.find_bone("UpperLeg_"+side)
@@ -3145,15 +3089,6 @@ func _rebalance_arms() -> void:
 		skel.set_bone_pose_position(bi,skel.get_bone_pose_position(bi)+shift)
 	for mi in skel.find_children("*","MeshInstance3D",true,false):
 		if mi.skin==null or not mi.mesh is ArrayMesh:continue
-		# Malla y piel reequilibradas: deterministas (misma malla de origen
-		# y mismos desplazamientos de brazos en todos los partidos). La
-		# malla de origen se comparte entre instancias del mismo GLB.
-		var src_mesh: Mesh = mi.mesh
-		var src_skin: Skin = mi.skin
-		if _rebalanced_meshes.has(src_mesh) and _rebalanced_skins.has(src_skin):
-			mi.mesh = _rebalanced_meshes[src_mesh]
-			mi.skin = _rebalanced_skins[src_skin]
-			continue
 		var skin:Skin=mi.skin.duplicate()
 		var ids:Array[int]=[]
 		for i in skin.get_bind_count():
@@ -3182,15 +3117,11 @@ func _rebalance_arms() -> void:
 			ar[Mesh.ARRAY_VERTEX]=verts;ar[Mesh.ARRAY_NORMAL]=normals
 			result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,ar)
 			result.surface_set_material(si,mi.mesh.surface_get_material(si))
-		_rebalanced_meshes[src_mesh] = result
-		_rebalanced_skins[src_skin] = skin
 		mi.mesh=result;mi.skin=skin
 	# Imported animation translations use old lengths. Source retargeted
 	# libraries are regenerated from this rig and already have new lengths.
 	for libname in ap.get_animation_library_list():
 		if libname in ["newfore","newback","articulated"]:continue
-		if _rebalanced_libs.has(libname):
-			ap.remove_animation_library(libname);ap.add_animation_library(libname,_rebalanced_libs[libname]);continue
 		var lib:AnimationLibrary=ap.get_animation_library(libname).duplicate(true)
 		ap.remove_animation_library(libname);ap.add_animation_library(libname,lib)
 		for an in lib.get_animation_list():
@@ -3207,7 +3138,6 @@ func _rebalance_arms() -> void:
 				var shift:Vector3=after.origin-before.origin
 				for ki in anim.track_get_key_count(ti):anim.track_set_key_value(ti,ki,anim.track_get_key_value(ti,ki)+shift)
 			lib.remove_animation(an);lib.add_animation(an,anim)
-		_rebalanced_libs[libname]=lib
 
 # Coloca la mano de apoyo y su muneca sobre el esqueleto actual. Los retratos de menu no pasan por el bucle de partido,
 # y sin esto la muneca (cilindro de 1 m por defecto) y la mano abierta se quedaban en el origen, en el suelo.
@@ -3501,6 +3431,113 @@ func _racket_body_penetration(head:Vector3,basis:Basis)->float:
 		var radius:float=lerpf(0.14,0.12,t)/CHAR_SCALE
 		penetration=maxf(penetration,radius-pos.distance_to(bottom+line*t))
 	return penetration
+
+# Lenguaje de animacion del video promocional, en el pase final de pose,
+# SOLO en la derecha (volea de derecha incluida): carga con coil y peso en
+# el pie de golpeo antes del contacto, cero en el contacto (la raqueta
+# sigue llegando donde esta la bola) y seguimiento con rotacion de cadera
+# y hombros cruzando el cuerpo despues. El reves queda como en main: al
+# girar el tronco, la raqueta se movia con la muneca derecha pero el puno
+# izquierdo cerrado es un nodo aparte anclado al mango en un pase anterior
+# y se quedaba atras (medido: 33,8 cm de separacion preparando el reves
+# parado, frente a 0,0 en main). Por eso la capa tampoco actua en ningun
+# fotograma con ese puno visible sobre el mango. Solo pose: la simulacion,
+# la fisica y los tiempos de contacto no cambian.
+func _video_rotate(bone_name: String, axis: Vector3, angle: float) -> void:
+	if absf(angle) < 0.001:
+		return
+	var bi: int = skel.find_bone(bone_name)
+	if bi < 0:
+		return
+	var pose: Transform3D = _current_global_pose(bi)
+	_contact_set_branch(bi, Transform3D(Basis(axis, angle) * pose.basis, pose.origin))
+
+func _video_apply(dt: float) -> void:
+	for bi in _pose_overrides:
+		skel.set_bone_global_pose_override(bi, _pose_overrides[bi], 1.0, true)
+	skel.force_update_all_bone_transforms()
+	_place_racket(dt)
+
+func _video_body(pelvis_yaw: float, shift_m: Vector3) -> void:
+	var feet: Dictionary = {}
+	for side in ["L", "R"]:
+		feet[side] = _current_global_pose(skel.find_bone("Foot_" + side))
+	_video_rotate("Body", Vector3.UP, pelvis_yaw)
+	if shift_m.length() > 0.001:
+		_contact_shift_branch(skel.find_bone("Body"), shift_m / CHAR_SCALE)
+	# No agotar la pierna: si la cadera se aleja del tobillo mas alla del
+	# alcance, recortar el desplazamiento en vez de hundir la suela.
+	var excess: float = 0.0
+	for side in ["L", "R"]:
+		var hip: int = skel.find_bone("UpperLeg_" + side)
+		var knee: int = skel.find_bone("LowerLeg_" + side)
+		var leg_max: float = _skin_bind[hip].origin.distance_to(_skin_bind[knee].origin) + _skin_bind[knee].origin.distance_to(_skin_bind[skel.find_bone("Foot_" + side)].origin) - 0.028
+		excess = maxf(excess, _current_global_pose(hip).origin.distance_to(feet[side].origin) - leg_max)
+	if excess > 0.0 and shift_m.length() > 0.001:
+		_contact_shift_branch(skel.find_bone("Body"), -shift_m.normalized() * excess)
+	_replant_feet(feet)
+
+
+func _video_rally_layer(e, dt: float) -> void:
+	if celeb_t > 0.0 or e.dive_t > 0.0 or e.getup_t > 0.0:
+		return
+	if e.kind in ["serve", "smash"]:
+		return
+	# Puno izquierdo anclado al mango (reves a dos manos): no tocar la pose,
+	# o el giro separaria la raqueta de esa mano. Ver cabecera de la capa.
+	if _closed_left.visible:
+		return
+	var back: bool = false
+	var volley: bool = false
+	var load: float = 0.0
+	var follow: float = 0.0
+	var scale: float = 1.0
+	if e.swing > 0.0 or _full_stroke_age < 0.65:
+		if _full_stroke_age > 0.65:
+			return
+		back = _full_stroke_back
+		volley = e.kind == "volley"
+		if e.kind in ["slice", "lob", "toplob", "drop"]:
+			scale = 0.7
+		var elapsed: float = _full_stroke_age
+		follow = smoothstep(0.02, 0.22, elapsed) * (1.0 - smoothstep(0.42, 0.65, elapsed))
+	elif approach_active and not approach_overhead and tennis_contact_weight > 0.03 and approach_time < 0.55:
+		back = _prep_side_back if _prep_side_set else (e.hit_side == "back")
+		volley = approach_bounces == 0 and absf(approach_contact.z - 11.885) < 3.4 and approach_contact.y > 0.5
+		if e.want in ["slice", "lob", "toplob", "drop"]:
+			scale = 0.7
+		# La carga culmina unos 0,15 s antes y se desenrolla hasta cero en el
+		# contacto: ese desenrollado es la aceleracion visible del golpe.
+		load = (1.0 - smoothstep(0.16, 0.55, approach_time)) * smoothstep(0.0, 0.14, approach_time)
+		if volley:
+			load *= 0.55
+	else:
+		return
+	# Reves intacto, como en main (tambien la volea de reves): solo derecha.
+	if back:
+		return
+	if load < 0.01 and follow < 0.01:
+		return
+	var pelvis_yaw: float = -0.12 * load + (0.16 if volley else 0.20) * follow * scale
+	var shift: Vector3 = Vector3(
+		-0.07 * load + 0.05 * follow,
+		-0.075 * load + (-0.05 if volley else 0.02) * follow,
+		-0.04 * load + (0.08 if volley else 0.05) * follow)
+	_video_body(pelvis_yaw, shift)
+	var torso_yaw: float = -0.42 * load * scale + (0.20 if volley else 0.44) * follow * scale
+	_video_rotate("Abdomen", Vector3.UP, torso_yaw)
+	_video_rotate("Abdomen", Vector3.RIGHT, 0.10 * load + (0.14 if volley else 0.05) * follow)
+	_video_rotate("Neck", Vector3.UP, -0.45 * torso_yaw)
+	if load > 0.01:
+		# Retraso de la raqueta y brazo contrario de contrapeso (derecha).
+		_video_rotate("UpperArm_R", Vector3.UP, -0.20 * load * smoothstep(0.03, 0.16, approach_time))
+		_video_apply(dt)
+		_align_bone_dir("UpperArm.L", "LowerArm.L", Vector3(0.85, 0.15, -0.35), 0.55 * load)
+		_align_bone_dir("LowerArm.L", "Wrist.L", Vector3(0.70, 0.35, -0.20), 0.40 * load)
+	if follow > 0.01:
+		_video_apply(dt)
+		_align_bone_dir("UpperArm.L", "LowerArm.L", Vector3(-0.35, -0.55, 0.25), 0.45 * follow)
+	_video_apply(dt)
 
 func _blend_ground_miss(dt:float)->void:
 	if _ground_miss_age>=0.20 or _ground_miss_pose.is_empty():return
