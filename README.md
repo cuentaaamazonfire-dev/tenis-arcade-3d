@@ -8,6 +8,7 @@ Descomprime y ejecuta `TenisArcade3D.exe`.
 ## Controles
 - Mover: stick izquierdo / WASD o flechas
 - Golpe: boton A / ESPACIO o J (manten para cargar; la direccion gana amplitud con la carga)
+- Drive corto: mantén E y pulsa ESPACIO (mando: RB + A) durante el peloteo; apunta con la dirección lateral. No cambia el saque ni fuerza cortos con bolas bajas.
 - Globo: boton X / tecla Z o K
 - Dejada/slice: boton B / tecla SHIFT (dejada cerca de la red, slice desde el fondo)
 - Saque: mismo boton de golpe, pulsado dos veces (lanzamiento y golpeo); la direccion coloca el saque

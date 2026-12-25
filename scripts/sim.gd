@@ -72,19 +72,22 @@ class Player extends RefCounted:
 	var wait_serve: = false
 	var prep_t: = 0.0
 	var prep_k: = 0.0
-	# Último golpe rival visto: para anticipar la preparación sin esperar
-	# a que la bola esté cerca (v3).
-	var _prev_hit_id: = -1
 
 	var charge: = 0.0
 	var charging: = false
+	var short_drive_charged: = false
 	var charge_pow: = 1.0
 	var aim_lx: = 0.0  # latch de dirección de golpe (29-oct): última dir. no nula desde carga/disparo hasta contacto
+	var aim_ly: = 0.0  # latch de profundidad: arriba = profundo, abajo = corto seguro
+	var shot_q: = 0.5  # calidad unificada del último golpeo (timing/colocación/altura/pies)
+	var shot_phase0: = 0.0  # fase visual ya recorrida al contactar (sincroniza raqueta y bola)
+	var follow_t: = 0.0  # seguimiento sostenido tras el contacto, según calidad
 	var buffered_hit_t: = 0.0
 	var buffered_lob_t: = 0.0
 	var buffered_lob_y: = 0.0
 	var buffered_drop_t: = 0.0
 
+	var contact_y := 1.0
 	var hit_side: = "fore"
 
 
@@ -237,7 +240,7 @@ var let_until: = -1.0
 var v112_walk: = false
 var over_sent: = false
 var _physics_dt: float = 0.0
-var inp: = {"x": 0.0, "y": 0.0, "hit": false, "lob": false, "hit_rel": false, "drop": false}
+var inp: = {"x": 0.0, "y": 0.0, "hit": false, "lob": false, "hit_rel": false, "drop": false, "short_drive": false}
 var events: Array = []
 
 func _init(p_demo: bool = true, p_aip: Dictionary = {}, p_ps: Dictionary = {}, p_cpu_name: String = "CPU", sets_to_win: int = 1) -> void :
@@ -318,6 +321,7 @@ func prep_serve() -> void :
 		p.intent_side = 0.0
 	for _pl in pl:
 		_pl.aim_lx = 0.0
+		_pl.aim_ly = 0.0
 
 
 
@@ -378,6 +382,7 @@ func award_point(w: int, why: String, sub: String) -> void :
 	last_winner = w
 	for _pl in pl:
 		_pl.aim_lx = 0.0
+		_pl.aim_ly = 0.0
 	ball.in_play = false
 	if not ball.held:
 		ball.dead_roll = true
@@ -480,6 +485,7 @@ func fault(why: String) -> void :
 		_p.buffered_lob_t = 0.0
 		_p.buffered_drop_t = 0.0
 		_p.want_t = 0.0
+		_p.short_drive_charged = false
 
 	prep_serve()
 
@@ -643,7 +649,30 @@ func _clamp_launch_speed(tx: float, tz: float, T: float, y0: float, clear: float
 	return sp
 
 
-func do_hit(e: Player, kind: String, ai: bool) -> void :
+# Calidad unificada del golpeo: una sola lectura de timing, colocación,
+# altura y pies que manda en trayectoria, error, recuperación y animación.
+# Antes cada factor penalizaba por su lado con topes binarios que borraban
+# la diferencia entre un golpe limpio y uno forzado.
+func _shot_quality(e: Player, kind: String, ai: bool, stretch: float, dx: float, dz: float) -> float:
+	var spacing: float = clampf(1.0 - (absf(dx - 0.55) + absf(dz - 0.65)) / 1.7, 0.05, 1.0)
+	var ideal_y: float = 2.3 if kind == "smash" else (1.25 if kind == "volley" else 1.05)
+	var height_q: float = clampf(1.0 - absf(ball.y - ideal_y) / 1.35, 0.1, 1.0)
+	var feet: float = clampf(1.0 - clampf((e.speed - 1.2) / 5.2, 0.0, 1.0) * 0.62 - clampf(stretch, 0.0, 1.6) * 0.22, 0.05, 1.0)
+	var timing: float
+	if ai:
+		timing = clampf(0.82 - AIP.err * 0.18, 0.45, 0.9)
+	elif e.charge_pow > 1.05:
+		timing = 0.85
+	else:
+		var swing_el: float = clampf(0.3 - e.swing, 0.0, 0.3)
+		timing = clampf(1.0 - absf(swing_el - 0.12) / 0.17, 0.08, 1.0)
+	var q: float = 0.30 * timing + 0.25 * spacing + 0.20 * height_q + 0.25 * feet
+	# Un factor malo techa el golpe: llegar tarde o estirado no se compensa
+	# con lo demás, igual que en pista.
+	q = minf(q, 0.30 + 0.70 * minf(minf(timing, spacing), minf(height_q, feet)))
+	return clampf(q, 0.05, 0.98)
+
+func do_hit(e: Player, kind: String, ai: bool, short_drive: bool = false) -> void :
 	var opp = pl[1 - e.id]
 	var dir: = 1.0 if e.near else -1.0
 	var dx: = absf(ball.x - e.x)
@@ -683,11 +712,12 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 		state_t = 0.0
 		ball.serving = false
 		serve_stage = "rally"
+	var contact_h := ball.y
 	var in_spd: = Vector3(ball.vx, ball.vy, ball.vz).length()
 	var stretch: = maxf(0.0, dx - 0.8) + maxf(0.0, dz - 0.8)
 
 
-	if ball.y > 2.15 and kind not in ["lob", "toplob"] and not serve_unreturned and not (kind == "drop" and not ai and e.id == 0):
+	if ball.y > 2.15 and kind not in ["lob", "toplob"] and not serve_unreturned and not (kind in ["drop", "slice"] and not ai and e.id == 0):
 		kind = "smash"
 
 
@@ -709,11 +739,14 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 		move_q = 1.0 + 0.5 * clampf((e.speed - 2.5) / 4.5, 0.0, 1.0)
 	elif e.speed < 1.2 and stretch < 0.4:
 		move_q = 0.85
+	e.hit_side = "fore" if ((ball.x < e.x) == e.near) else "back"
+	var shot_q: float = _shot_quality(e, kind, ai, stretch, dx, dz)
+	e.shot_q = shot_q
 	var aim: Dictionary
 	if ai:
 		aim = _ai_aim(e, opp, kind, stretch, move_q)
 	else:
-		aim = _player_aim(e, kind, stretch, move_q)
+		aim = _player_aim(e, kind, stretch, move_q, short_drive)
 	if ai and srv_ret_hit and (aim.T as float) > 0.0:
 		aim.T *= 1.12
 	if move_q > 1.0:
@@ -728,6 +761,9 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 	var tx: float = aim.tx
 	var d: float = clampf(aim.d, 0.02, 1.04)
 	var T: float = aim.T
+	if kind in ["drive", "slice", "volley"]:
+		T *= lerpf(1.13, 0.93, shot_q)
+		d = clampf(d + (shot_q - 0.5) * 0.10, 0.02, 1.04)
 	var launch_y: float = maxf(ball.y, 0.5)
 	if not ai and e.id == 0 and kind in ["drive", "slice", "volley"]:
 		launch_y = maxf(launch_y, 1.0)
@@ -764,13 +800,17 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 			e.plan = ""
 
 	ball.spin = {"drop": -1.0, "lob": 0.25, "smash": 0.5, "slice": -0.75, "volley": 0.3, "toplob": 1.1}.get(kind, 0.85)
+	if kind == "drive":
+		ball.spin += (shot_q - 0.5) * 0.35
 	ball.kind = kind
 	var tz: = NZ + dir * (2.2 + d * (L / 2.0 - 2.2))
 	if not ai and e.id == 0 and kind not in ["drop", "lob", "toplob"]:
-		var tx_margin: float = 0.15 if absf(e.aim_lx) > 0.82 else 0.45
-		tx = clampf(tx, -4.115 + tx_margin, 4.115 - tx_margin)
+		# Buscar la línea con mal golpeo puede irse fuera; limpio conserva
+		# margen. Antes el clamp hacía imposible fallar dirigiendo.
 		var extreme: bool = absf(e.aim_lx) > 0.82
-		var margin: float = 0.35 if extreme else (1.0 if kind == "volley" else 1.2)
+		var tx_margin: float = lerpf(-0.38, -0.10, shot_q) if extreme else lerpf(-0.05, 0.45, shot_q)
+		tx = clampf(tx, -4.115 + tx_margin, 4.115 - tx_margin)
+		var margin: float = lerpf(-0.30, 0.20, shot_q) if extreme else (1.0 if kind == "volley" else 1.2)
 		if e.near:
 			var zmax: float = L - margin
 			var zmin: float = maxf(ball.z + 1.6, NZ + 1.4)
@@ -837,6 +877,10 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 		nc_floor = 1.1
 	elif kind == "lob" or kind == "toplob":
 		nc_floor = 1.3
+	if kind in ["drive", "slice", "volley"]:
+		nc_floor += (0.5 - shot_q) * 0.28
+		if not ai and e.aim_ly < -0.3:
+			nc_floor += 0.10  # corto seguro: más aire sobre la red
 	var _vcap: = (SMASH_VCAP if kind == "smash" else (STROKE_VCAP if kind in ["drive", "slice", "volley"] else 0.0))
 	if MAGNUS:
 		var dirz2: float = signf(tz - NZ)
@@ -926,12 +970,17 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 	ball.serving = false
 	ball.in_play = true
 	ball.hit_id += 1
+	# La estela solo dibuja posiciones del golpe que acaba de salir.
+	ball.trail.clear()
 	if time - last_rally_time > 0.15:
 		rally_hits += 1
 		last_rally_time = time
 	last_rally_hitter = e.id
 	serve_unreturned = false
 	e.swing = 0.34
+	e.shot_phase0 = 0.16
+	e.follow_t = lerpf(0.08, 0.30, shot_q)
+	e.recov_bonus += (0.55 - shot_q) * 0.20
 
 	if e.speed > 2.5 and kind in ["drive", "slice", "toplob", "volley"]:
 		e.plant_t = 0.35
@@ -943,6 +992,7 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 			var rl: float = e.plant_dir * (0.08 + clampf((e.speed - 2.5) / 4.5, 0.0, 1.0) * 0.1)
 			e.recov_lean = clampf(e.recov_lean + rl, -0.26, 0.26)
 	e.kind = kind
+	e.contact_y = contact_h
 
 
 	e.hit_side = "fore" if ((ball.x < e.x) == e.near) else "back"
@@ -961,10 +1011,10 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 			_hkmh = Vector3(ball.vx, ball.vy, ball.vz).length() * 4.0
 			_ic += 1
 	if not ai and not demo and e.id == 0 and kind in ["drive", "slice", "volley"]:
-		var _forced: bool = dx > 1.15 or move_q > 1.05 or ball.y <= 0.85 or on_rise or tq in ["late", "early", "rise"]
-		var _lo: float = 31.94 if _forced else 37.5
-		var _hi: float = 33.3 if _forced else 43.1
-		var _tmin: float = 0.08 if _forced else 0.12
+		var _qk: float = smoothstep(0.25, 0.85, shot_q)
+		var _lo: float = lerpf(31.94, 37.5, _qk)
+		var _hi: float = lerpf(33.3, 43.1, _qk)
+		var _tmin: float = lerpf(0.08, 0.12, _qk)
 		if was_dive:
 			_lo = 34.7
 			_hi = 40.0
@@ -974,7 +1024,9 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 		_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, 30.0, 34.5, 0.12, 2.2)
 	if kind in ["drive", "slice", "volley", "smash"]:
 		var _floor_sp: float = Vector3(ball.vx, ball.vy, ball.vz).length()
-		var _floor_min: float = 33.3 if ai else 31.94
+		# El cortado del jugador no lleva el suelo de velocidad del drive:
+		# escalarlo lo pasaba ~1,1 m de su objetivo (medido en regresión).
+		var _floor_min: float = 33.3 if ai else (29.5 if kind == "slice" else 31.94)
 		if _floor_sp < _floor_min and ai and kind == "volley" and e.id == 1 and e.appr_t > 0.0 and rally_hits <= 3:
 			# Keep the chosen target: re-solve with a shorter flight instead of scaling the velocity.
 			_clamp_launch_speed(tx, tz, T, launch_y, nc_floor, _vcap, _floor_min, 60.0, 0.08, 2.2)
@@ -994,7 +1046,7 @@ func do_hit(e: Player, kind: String, ai: bool) -> void :
 	# components here to impose a speed floor sends legal targets beyond baseline.
 	var spd: = Vector3(ball.vx, ball.vy, ball.vz).length()
 	ball.hot = clampf((spd - 24.0) / 20.0, 0.0, 1.0)
-	events.append({"t": "hit", "id": e.id, "kind": kind, "x": ball.x, "y": ball.y, "z": ball.z, "rise": on_rise, "perfect": perfect, "tper": aim.get("tper", false), "spd": spd, "charge": shot_charge, "tq": tq, "jam": srv_ret_hit and ball.serve_jam, "stretch": snappedf(stretch, 0.01)})
+	events.append({"t": "hit", "id": e.id, "kind": kind, "x": ball.x, "y": ball.y, "z": ball.z, "rise": on_rise, "perfect": perfect, "tper": aim.get("tper", false), "spd": spd, "charge": shot_charge, "tq": tq, "jam": srv_ret_hit and ball.serve_jam, "stretch": snappedf(stretch, 0.01), "q": snappedf(shot_q, 0.01)})
 
 	if ai and AIP.style == "sv" and kind in ["drive", "slice", "volley"] and rally_hits <= 6:
 		e.appr_t = maxf(e.appr_t, 1.6)
@@ -1095,14 +1147,15 @@ func _ai_aim(e: Player, opp: Player, kind: String, stretch: float, move_q: float
 		elif e.plan == "dejada" and e.plan_left > 1:
 			tx = clampf(tx, -2.0, 2.0)
 			d = maxf(d, 0.8)
-	tx += randn() * D.err * (0.5 + stretch * 0.7) * move_q
-	d += randn() * 0.08 * D.err * move_q
+	var _qerr: float = lerpf(1.35, 0.7, e.shot_q)
+	tx += randn() * D.err * (0.5 + stretch * 0.7) * move_q * _qerr
+	d += randn() * 0.08 * D.err * move_q * _qerr
 	return {"tx": tx, "d": d, "T": T}
 
 
 
 
-func _player_aim(e: Player, kind: String, stretch: float, move_q: float = 1.0) -> Dictionary:
+func _player_aim(e: Player, kind: String, stretch: float, move_q: float = 1.0, short_drive: bool = false) -> Dictionary:
 	var on_rise: = false
 	var perfect: = false
 	var es_late_swing: = false
@@ -1122,7 +1175,9 @@ func _player_aim(e: Player, kind: String, stretch: float, move_q: float = 1.0) -
 	var chg: float = clampf((e.charge_pow - 1.0) / 0.6, 0.0, 1.0)
 	var aim_span: float = 3.7 + 0.4 * chg
 	tx = clamp(ax * aim_span + (ball.x - e.x) * aim_coup, - tx_lim, tx_lim)
-	var up: bool = inp.y > 0.4
+	var ly: float = e.aim_ly if absf(e.aim_ly) > 0.05 else inp.y
+	var up: bool = ly > 0.4
+	var play_short: bool = short_drive and kind == "drive" and ball.y >= 0.85
 	var opp_net: bool = absf(pl[1 - e.id].z - NZ) < 4.2
 	if kind == "toplob":
 
@@ -1136,8 +1191,9 @@ func _player_aim(e: Player, kind: String, stretch: float, move_q: float = 1.0) -
 		d = 0.1
 		T = 1.0
 	elif kind == "slice":
-
-		d = 0.55
+		# Cortado defensivo profundo: con d=0.55 el bote real quedaba a
+		# media pista (medido en regresión); 0.78 lo deja cerca del fondo.
+		d = 0.78
 		T = 1.05 * PS.T
 	elif kind == "volley":
 
@@ -1160,9 +1216,10 @@ func _player_aim(e: Player, kind: String, stretch: float, move_q: float = 1.0) -
 				side = signf(tx) if absf(tx) > 0.2 else 1.0
 			tx = clampf(side * 2.8, -3.6, 3.6)
 	else:
-		d = 0.95 if up else 0.62
-
-		T = (0.66 if up else 0.72) * PS.T
+		# Profundidad analógica: arriba profundo y tenso, abajo corto y
+		# seguro con más aire; neutro como siempre. Antes abajo no hacía nada.
+		d = 0.4 if play_short else clampf(0.62 + 0.33 * maxf(ly, 0.0) - 0.24 * maxf(-ly, 0.0), 0.3, 0.98)
+		T = (0.85 if play_short else 0.72 - 0.06 * maxf(ly, 0.0) + 0.06 * maxf(-ly, 0.0)) * PS.T
 
 
 		if ball.vy > 1.0:
@@ -1204,7 +1261,9 @@ func _player_aim(e: Player, kind: String, stretch: float, move_q: float = 1.0) -
 			es_late_swing = true
 		elif swing_el <= (0.14 if e.speed < 1.2 else 0.1) and perfect:
 			tper = true
-	var es: float = 0.25 if perfect else 1.0
+	var es: float = (0.25 if perfect else 1.0) * lerpf(1.45, 0.6, e.shot_q)
+	if play_short:
+		es *= 1.3
 	if tper:
 		es *= 0.6
 		T *= 0.95
@@ -1417,6 +1476,8 @@ func do_serve(e: Player, q: float, stype: String = "") -> void :
 	ball.toss = false
 	ball.serving = true
 	ball.hit_id += 1
+	# La estela solo dibuja posiciones del golpe que acaba de salir.
+	ball.trail.clear()
 	e.swing = 0.24 if e.id == 0 else 0.24
 	e.kind = "serve"
 	ball.kind = "serve"
@@ -1468,6 +1529,15 @@ func _surface_mv() -> float:
 	if surface == "grass":
 		return 1.04
 	return 1.0
+
+# Primer bote del saque aún sin devolver [mult. altura, retención velocidad]:
+# solo la hierba se diferencia (patina rápido y bajo, +7,7 % de velocidad
+# horizontal tras el bote). Tierra y dura quedan con los valores históricos
+# exactos, y ni el vuelo ni el bote de rally cambian en ninguna superficie.
+func _surface_serve_bounce() -> Array:
+	if surface == "grass":
+		return [0.92, 0.84]
+	return [1.0, 0.78]
 
 func _bounce_factors(s: float) -> Array:
 
@@ -1610,7 +1680,9 @@ func step_ball(dt: float) -> void :
 	ball.py = ball.y
 	ball.pz = ball.z
 	ball.trail.append(Vector3(ball.x, ball.y, ball.z))
-	if ball.trail.size() > 9:
+	# Estela larga (v6, estilo Virtua Tennis): 18 puntos en vez de 9,
+	# para que la trayectoria se lea como una línea continua.
+	if ball.trail.size() > 18:
 		ball.trail.pop_front()
 	ball.vy -= g_eff(ball.spin) * dt
 	if MAGNUS and ball.spin > 0.3 and ball.in_play and not ball.serving:
@@ -1705,8 +1777,9 @@ func step_ball(dt: float) -> void :
 
 
 		if serve_unreturned and ball.bounces == 0:
-			bf[0] = 0.63 + 0.04 * ball.spin
-			bf[1] = 0.78
+			var sv_bf: = _surface_serve_bounce()
+			bf[0] = (0.63 + 0.04 * ball.spin) * sv_bf[0]
+			bf[1] = sv_bf[1]
 		ball.vy = - ball.vy * bf[0]
 		ball.vx *= bf[1]
 		ball.vz *= bf[1]
@@ -1833,7 +1906,7 @@ func predict(e: Player) -> Vector3:
 	return Vector3(bx, by, bz)
 
 
-func predict_bounce() -> Dictionary:
+func predict_bounce(contact_marker: bool = false) -> Dictionary:
 	var r: = {"ok": false, "x": 0.0, "z": 0.0, "t": 0.0}
 	if not ball.in_play:
 		return r
@@ -1843,7 +1916,9 @@ func predict_bounce() -> Dictionary:
 	var bvx: = ball.vx
 	var bvy: = ball.vy
 	var bvz: = ball.vz
-	var dt: = 0.02
+	# La marca visual sigue los mismos subpasos que la bola real.
+	# Las llamadas de jugabilidad conservan su cálculo histórico.
+	var dt: = (_physics_dt * 0.5 if _physics_dt > 0.0 else 1.0 / 120.0) if contact_marker else 0.02
 	var t: = 0.0
 	for i in 220:
 		var _px: float = bx
@@ -1855,10 +1930,16 @@ func predict_bounce() -> Dictionary:
 			bvy += minf(MAG_LIFT * ball.spin * _hsp, 0.45 * G) * dt
 			bvx *= 1.0 - MAG_DRAG * dt
 			bvz *= 1.0 - MAG_DRAG * dt
+		if contact_marker and ball.bounces == 0:
+			bvx += ball.curve * dt
 		bx += bvx * dt
 		by += bvy * dt
 		bz += bvz * dt
 		t += dt
+		# Un roce puede cambiar aleatoriamente el rumbo. No mostramos una
+		# predicción de bote hasta que la bola haya pasado la red de verdad.
+		if contact_marker and (_pz - NZ) * (bz - NZ) < 0.0 and by < NET_H + 0.08:
+			return r
 		if by <= BR and bvy < 0:
 			r.ok = true
 			if demo:
@@ -2311,6 +2392,8 @@ func human_control(e: Player, dt: float) -> void :
 	if inp.hit and e.getup_t > 0.0 and e.getup_t <= 0.15 and state == "play":
 		e.buffered_hit_t = 0.2
 	var want_hit: bool = inp.hit
+	var request_short: bool = want_hit and inp.short_drive and state == "play"
+	inp.short_drive = false
 	if e.buffered_hit_t > 0.0 and e.getup_t <= 0.0 and state == "play":
 		want_hit = true
 		e.buffered_hit_t = 0.0
@@ -2331,8 +2414,12 @@ func human_control(e: Player, dt: float) -> void :
 	# dirección en toda la ventana, aim_lx=0 y la diana se comporta como 0.191.
 	if e.swing <= 0.0 and not e.charging and e.dive_t <= 0.0 and e.want_t <= 0.0:
 		e.aim_lx = 0.0
-	elif absf(inp.x) > 0.05:
-		e.aim_lx = inp.x
+		e.aim_ly = 0.0
+	else:
+		if absf(inp.x) > 0.05:
+			e.aim_lx = inp.x
+		if absf(inp.y) > 0.05:
+			e.aim_ly = inp.y
 	inp.lob = false
 	inp.hit_rel = false
 	inp.drop = false
@@ -2365,14 +2452,20 @@ func human_control(e: Player, dt: float) -> void :
 		e.charge = 0.0
 	if want_hit and not e.charging and e.getup_t <= 0.0 and ((state == "play" or state == "serve") and ball.in_play):
 		e.charging = true
+		e.short_drive_charged = request_short
 		e.charge = 0.0
 		e.aim_lx = 0.0
+		e.aim_ly = 0.0
 	elif want_hit or want_lob or want_drop:
 
 		if e.swing <= 0.0 and strike_ok and ball.in_play and e.getup_t <= 0.0:
 			e.swing = 0.3
 			e.aim_lx = inp.x
-			var _dk1: = "drop" # An explicit DEJADA press must keep its shot identity.
+			e.aim_ly = inp.y
+			# Botón DEJADA: dejada dentro de la línea de saque y cortado
+			# (slice) desde el fondo, como anuncia el README. La decisión se
+			# toma al pulsar para que la animación ya sea la del cortado.
+			var _dk1: = "slice" if absf(e.z - NZ) > 6.4 else "drop"
 			var _lb1: = "toplob" if lob_dir_y > 0.4 else "lob"
 			e.kind = _lb1 if want_lob else (_dk1 if want_drop else "drive")
 			e.want = e.kind
@@ -2417,7 +2510,7 @@ func human_control(e: Player, dt: float) -> void :
 				e.swing = 0.3
 				var _lb2: = "toplob" if inp.y > 0.4 else "lob"
 				e.kind = "lob" if late else (_lb2 if want_lob else "drive")
-				e.want = e.kind
+				e.want = "short_drive" if e.short_drive_charged and e.kind == "drive" else e.kind
 				e.want_t = 0.3
 				events.append({"t": "charge_fire", "p": snappedf(e.charge_pow, 0.01), "late": late})
 
@@ -2433,7 +2526,7 @@ func human_control(e: Player, dt: float) -> void :
 			e.charge_pow = 1.0 + 0.6 * e.charge
 			e.swing = 0.3
 			e.kind = "drive"
-			e.want = e.kind
+			e.want = "short_drive" if e.short_drive_charged else e.kind
 			e.want_t = 0.3
 			events.append({"t": "charge_fire", "p": snappedf(e.charge_pow, 0.01), "late": false, "auto": true})
 	if e.want_t > 0.0:
@@ -2454,7 +2547,8 @@ func human_control(e: Player, dt: float) -> void :
 
 			if _in_hit_win(e, ball.x, ball.y, ball.z, hgx, hgz, hmax) or _in_hit_win(e, (ball.x + ball.px) * 0.5, (ball.y + ball.py) * 0.5, (ball.z + ball.pz) * 0.5, hgx, hgz, hmax):
 				e.swing = 0.3
-				do_hit(e, e.want, false)
+				var short_drive: bool = e.want == "short_drive"
+				do_hit(e, "drive" if short_drive else e.want, false, short_drive)
 				e.want_t = 0.0
 
 func update_player(e: Player, dt: float) -> void :
@@ -2478,20 +2572,13 @@ func update_player(e: Player, dt: float) -> void :
 		var _ptn: float = pdist / maxf(pclose, 5.0)
 		if _ptn < 1.4:
 			_pk_target = clampf(1.0 - _ptn / 1.4, 0.0, 1.0)
-	# Anticipación temprana (v3): al producirse el golpe del rival, el
-	# restador arma la raqueta (~0,5) de inmediato, sin esperar a que la
-	# bola esté a 1,4 s. Con un saque a 160 km/h la bola cruza la pista
-	# en ~0,5 s y antes no le daba tiempo. Solo preparación visual.
-	if state == "play" and ball.in_play and ball.last != e.id and e.swing <= 0.0 and e.want_t <= 0.0:
-		if ball.hit_id != e._prev_hit_id:
-			e._prev_hit_id = ball.hit_id
-			_pk_target = maxf(_pk_target, 0.5)
-	elif ball.last == e.id:
-		e._prev_hit_id = ball.hit_id
 	e.prep_k = lerpf(e.prep_k, _pk_target, minf(1.0, dt * (10.0 if _pk_target > e.prep_k else 6.0)))
 
 	e.cool = max(0.0, e.cool - dt)
 	e.swing = max(0.0, e.swing - dt)
+	e.follow_t = max(0.0, e.follow_t - dt)
+	if e.swing <= 0.0 and e.follow_t <= 0.0:
+		e.shot_phase0 = 0.0
 	e.flash = max(0.0, e.flash - dt)
 
 	var _prev_dive: float = e.dive_t
@@ -2521,7 +2608,7 @@ func update_player(e: Player, dt: float) -> void :
 		e.recov = (0.0 if e.getup_t > 0.0 else {"smash": 0.3, "serve": 0.13}.get(e.kind, _rec_base)) + e.recov_bonus
 
 		if not demo and e.id == 0:
-			e.recov = minf(e.recov, 0.08)
+			e.recov = minf(e.recov, lerpf(0.16, 0.03, e.shot_q))
 		elif e.speed > 3.5:
 			e.recov = minf(e.recov, 0.45) * 0.7
 		e.recov_bonus = 0.0
@@ -2597,20 +2684,6 @@ func update_player(e: Player, dt: float) -> void :
 		e.tvx *= fat_k
 		e.tvz *= fat_k
 
-
-	# Frenada antes del contacto (v3): con golpe previsto (want_t) y la
-	# bola a menos de ~0,25 s en ventana de golpe, bajar la velocidad
-	# objetivo a ~0,35 para que el jugador plante antes de golpear en vez
-	# de pasar corriendo por encima de la bola. Solo velocidad objetivo
-	# antes del golpe: no toca la física de la bola ni la puntuación.
-	if state == "play" and e.want_t > 0.0 and e.swing <= 0.0 and e.dive_t <= 0.0 and ball.in_play and ball.last != e.id and _incoming(e):
-		var _bd: float = Vector2(ball.x - e.x, ball.z - e.z).length()
-		var _bt: = Vector2(e.x - ball.x, e.z - ball.z)
-		var _bcl: float = (ball.vx * _bt.x + ball.vz * _bt.y) / maxf(_bd, 0.05)
-		var _tta: float = _bd / maxf(_bcl, 5.0)
-		if _tta < 0.25 and _in_hit_win(e, ball.x, ball.y, ball.z, 2.9, 2.5, 2.7):
-			e.tvx *= 0.35
-			e.tvz *= 0.35
 
 	var kvx: = 11.0
 	var kvz: = 11.0
@@ -2703,6 +2776,7 @@ func update(dt: float) -> void :
 		inp.hit = false
 		inp.lob = false
 		inp.drop = false
+		inp.short_drive = false
 		start_point()
 	ball.hot = maxf(0.0, ball.hot - dt * 2.5)
 	if demo:
