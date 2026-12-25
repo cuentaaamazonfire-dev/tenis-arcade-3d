@@ -171,6 +171,7 @@ static func _remap_library(lib: AnimationLibrary, skel: Skeleton3D) -> Animation
 	return out
 
 func _init(look: int, is_player0: bool) -> void :
+	_ready_t = 0.0 if is_player0 else 0.37  # desfase: no botan a la vez
 	var pal: Dictionary = P0 if is_player0 else LOOKS[look % LOOKS.size()]
 	inst = (load(MODELS[0]) as PackedScene).instantiate()
 	inst.scale = Vector3.ONE * CHAR_SCALE
@@ -1115,6 +1116,8 @@ var serve_release_offset: Vector3 = Vector3.ZERO
 var serve_follow_t: = 0.0
 var _serve_was_swing: = false
 var _idle_t: = 0.0
+var _ready_t: = 0.0
+var _ready_k: = 0.0
 const CELEB_ANIMS: = ["Wave", "Punch_Right", "Punch_Left", "Sword_Slash", "HitRecieve", "HitRecieve_2"]
 var had_windup: = false
 
@@ -1713,6 +1716,14 @@ func _update_pose(e, dt: float) -> void:
 	if eff_sp > 1.2 and e.swing <= 0.0 and (e.get("dive_t") == null or e.dive_t <= 0.0):
 		var fwd: float = e.vz * (1.0 if e.near else -1.0)
 		pitch += ((0.16 if fwd > 0.0 else -0.05) if not approach_active else (0.055 if fwd > 0.0 else -0.02)) * clampf(eff_sp / 6.5, 0.0, 1.0)
+	# Plantada en profundidad: el cuerpo se inclina hacia el lado nuevo
+	# antes de que la velocidad cruce cero. Sin esto la inclinacion por
+	# velocidad seguia apuntando al lado viejo durante toda la frenada
+	# y el cambio adelante-atras se leia tarde en camara.
+	if e.get("turnz_t") != null and e.turnz_t > 0.0 and e.get("turnz_dir") != null and e.turnz_dir != 0.0 and e.swing <= 0.0:
+		var _tz_env: float = sin(PI * clampf(1.0 - e.turnz_t / 0.28, 0.0, 1.0))
+		var _tz_fwd: float = 1.0 if e.near else -1.0
+		pitch = lerpf(pitch, e.turnz_dir * _tz_fwd * 0.20, _tz_env * 0.85)
 	rotation.x = lerpf(rotation.x, pitch, minf(1.0, dt * 10.0))
 	rotation.z = lerpf(rotation.z, lean, minf(1.0, dt * 8.0))
 	var sp: float = clampf(e.speed / 6.0, 0.0, 1.0)
@@ -1957,10 +1968,24 @@ func _update_pose(e, dt: float) -> void:
 	if _fatk > 0.55:
 		_bend_torso(0.5 * clampf((_fatk - 0.55) / 0.45, 0.0, 1.0))
 	var _stance_on: bool = state == "Idle_Sword" and eff_sp < 0.5 and e.swing <= 0.0 and celeb_t <= 0.0 and not closeup_hold and (e.get("split_t") == null or e.split_t <= 0.0) and (e.get("dive_t") == null or e.dive_t <= 0.0)
+	# Bote de espera: en posicion de listo el tenista no es una estatua, bota
+	# suave sobre las puntas cargando y soltando las rodillas (~1,9 Hz). Los
+	# pies quedan plantados: es la pelvis la que sube y baja, y el reasiento
+	# al suelo de update_from_sim mantiene las suelas en la pista. Fundido
+	# de entrada/salida para que al arrancar o al llegar el split-step no
+	# haya salto de pose. Solo pose: la simulacion no cambia.
+	_ready_t += dt
+	_ready_k = move_toward(_ready_k, 1.0 if _stance_on else 0.0, dt * 4.0)
 	if _stance_on:
 		_feet_follow_legs = true
 		_ready_stance()
 		position.y -= 0.045
+		var _bounce: float = 0.5 + 0.5 * sin(_ready_t * TAU * 1.9)
+		_serve_knees((0.04 + 0.16 * _bounce) * _ready_k)
+		_bend_torso(0.05 * _bounce * _ready_k)
+		# Y el peso pasa de un pie a otro a mitad de ritmo: los hombros
+		# basculan suave en vez de quedarse clavados mirando a la red.
+		_twist_torso(sin(_ready_t * TAU * 0.95) * 0.03 * _ready_k)
 	# Espera de saque: brazo de raqueta relajado al costado (referencia Jose),
 	# fundido con carry_k para que suba con el inicio del saque sin salto.
 	if e.wait_serve and e.swing <= 0.0 and carry_k > 0.01:
@@ -2754,6 +2779,7 @@ func _articulated_ground(e, dt: float) -> void:
 	skel.force_update_all_bone_transforms()
 	_pose_air *= 1.0-weight
 	_ground_final_pose(true)
+	_apply_low_contact_pose(e)
 	var source_wrist:Vector3=_current_global_pose(racket_hand_idx).origin
 	var contact_preview: bool = not stroke and approach_active and approach_time < 0.25
 	if (stroke and has_visual_contact) or contact_preview:
@@ -2948,6 +2974,29 @@ func _articulated_ground(e, dt: float) -> void:
 	for bi in _pose_overrides: skel.set_bone_global_pose_override(bi,_pose_overrides[bi],1.0,true)
 	skel.force_update_all_bone_transforms()
 	_place_racket(dt)
+
+func _apply_low_contact_pose(e) -> void:
+	# Trabajar sobre la pose articulada, antes de ajustar la raqueta al contacto.
+	# Mantener las zapatillas donde las dejo la animacion en este fotograma.
+	if not has_visual_contact or e.swing <= 0.0 or e.get("contact_y") == null:
+		return
+	var low := clampf((0.95 - float(e.contact_y)) / 0.55, 0.0, 1.0)
+	if low <= 0.0:
+		return
+	var phase := clampf(1.0 - e.swing / 0.34, 0.0, 1.0)
+	var envelope := clampf(1.0 - absf(phase - 0.47) / 0.53, 0.0, 1.0)
+	if envelope <= 0.001:
+		return
+	var feet: Dictionary = {}
+	for side in ["L", "R"]:
+		feet[side] = _current_global_pose(skel.find_bone("Foot_" + side))
+	var drop_m := (0.04 + 0.06 * low) * envelope * smoothstep(0.0, 0.16, low)
+	var drop := skel.global_transform.basis.inverse() * Vector3(0.0, -drop_m, 0.0)
+	_contact_shift_branch(skel.find_bone("Body"), drop)
+	_replant_feet(feet)
+	var abdomen := skel.find_bone("Abdomen")
+	var torso := _current_global_pose(abdomen)
+	_contact_set_branch(abdomen, Transform3D(Basis(Vector3.RIGHT, 0.12 * low * envelope) * torso.basis, torso.origin))
 
 func _replant_feet(feet: Dictionary) -> void:
 	for side in ["L","R"]:

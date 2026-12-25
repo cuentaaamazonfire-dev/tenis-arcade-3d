@@ -7,7 +7,9 @@ var server_dots: = []
 var name_labels: = []
 var banner: Label
 var banner_sub: Label
+var banner_panel: PanelContainer
 var hint: Label
+var hint_panel: PanelContainer
 var popup_pool: = []
 var big_popup: Label
 var side_popup: Label
@@ -15,6 +17,12 @@ var side_popup_t: = 0.0
 var callout: Label
 var callout_t: = 0.0
 var big_popup_t: = 0.0
+# Paneles semitransparentes detrás de los popups (v4): sin ellos el texto
+# se montaba sobre los carteles 3D ("CAMBIO DE LADOS" sobre "COURT CLUB")
+# o sobre la pista ("¡SAQUE PERFECTO!"). Mismo color que banner_panel.
+var side_popup_panel: PanelContainer
+var big_popup_panel: PanelContainer
+var callout_panel: PanelContainer
 var cam: Camera3D
 var replay_tag: Label
 var replay_t: = 0.0
@@ -22,6 +30,7 @@ var replay_t: = 0.0
 var serve_meter: Control
 var serve_needle: ColorRect
 var serve_fill: ColorRect
+var serve_status: Label
 var serve_lock_t: = 0.0
 var speed_t: = 0.0
 var rs_panel: PanelContainer
@@ -173,6 +182,21 @@ func _ready() -> void :
 	name_labels[1].add_theme_color_override("font_color", Color("#7fc4e8"))
 
 
+	# Franja semitransparente detrás del banner: sin ella el texto blanco se
+	# montaba sobre los carteles 3D del fondo ("COURT CLUB"). Va antes que
+	# el banner para quedar por debajo en z, y sigue su modulate.
+	banner_panel = PanelContainer.new()
+	banner_panel.position = Vector2(0, 48)
+	banner_panel.size = Vector2(1280, 112)
+	banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bsb := StyleBoxFlat.new()
+	bsb.bg_color = Color(0.10, 0.13, 0.07, 0.82)
+	bsb.set_corner_radius_all(0)
+	bsb.set_content_margin_all(0)
+	banner_panel.add_theme_stylebox_override("panel", bsb)
+	banner_panel.modulate.a = 0.0
+	add_child(banner_panel)
+
 	banner = Label.new()
 	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner.position = Vector2(0, 56)
@@ -194,20 +218,32 @@ func _ready() -> void :
 	add_child(banner_sub)
 
 
+	# El aviso va en un PanelContainer real: el StyleBoxFlat que antes se
+	# aplicaba al Label nunca se dibujaba (los Label no dibujan el
+	# stylebox "normal"), así que el texto quedaba sin fondo sobre la pista.
+	hint_panel = PanelContainer.new()
+	hint_panel.position = Vector2(0, 14)
+	hint_panel.size = Vector2(1280, 34)
+	hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var hsb := StyleBoxFlat.new()
+	hsb.bg_color = Color(0.02, 0.03, 0.06, 0.92)
+	hsb.set_corner_radius_all(0)
+	hint_panel.add_theme_stylebox_override("panel", hsb)
+	add_child(hint_panel)
 	hint = Label.new()
-	var hint_bg := StyleBoxFlat.new()
-	hint_bg.bg_color = Color(0.02, 0.03, 0.06, 0.92)
-	hint.add_theme_stylebox_override("normal", hint_bg)
+	hint.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.position = Vector2(0, 14)
-	hint.size = Vector2(1280, 34)
 	hint.add_theme_font_size_override("font_size", 16)
 	hint.add_theme_color_override("font_color", Color.WHITE)
 	hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 	hint.add_theme_constant_override("outline_size", 5)
-	add_child(hint)
+	hint_panel.add_child(hint)
 
 
+	# Panel detrás de big_popup: se ajusta al ancho del texto en popup_big
+	# (franja completa taparía el banner_sub cuando coinciden, p. ej.
+	# "¡BREAK!" con el banner de "JUEGO").
+	big_popup_panel = _make_bg_panel(Vector2(0, 124), Vector2(1280, 76))
 	big_popup = Label.new()
 	big_popup.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	big_popup.position = Vector2(0, 132)
@@ -220,6 +256,9 @@ func _ready() -> void :
 
 
 
+	# Panel detrás de side_popup: rect del label + 6 px de margen. El
+	# medidor de saque (x=1236) ya está oculto cuando salta un popup_side.
+	side_popup_panel = _make_bg_panel(Vector2(954, 190), Vector2(302, 52))
 	side_popup = Label.new()
 	side_popup.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	side_popup.position = Vector2(1280 - 320, 196)
@@ -230,6 +269,8 @@ func _ready() -> void :
 	side_popup.visible = false
 	add_child(side_popup)
 
+	# Panel detrás de callout ("¡AL BOTE!"): rect del label + 8 px.
+	callout_panel = _make_bg_panel(Vector2(692, 462), Vector2(396, 92))
 	callout = Label.new()
 	callout.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	# Va a la izquierda de los botones táctiles (GOLPE empieza en x~1096): no los tapa.
@@ -262,19 +303,14 @@ func _ready() -> void :
 	mbg.position = Vector2(-2, -3)
 	serve_meter.add_child(mbg)
 
-	var zones = [
-		[0.0, 0.45, Color("#c33c3c")], 
-		[0.45, 0.7, Color("#e0a53c")], 
-		[0.7, 0.88, Color("#d8d24a")], 
-		[0.88, 1.0, Color("#49d96b")], 
-	]
-	for z in zones:
-		var r: = ColorRect.new()
-		r.color = z[2]
-		r.color.a = 0.75
-		r.size = Vector2(10, 180.0 * (z[1] - z[0]))
-		r.position = Vector2(0, 180.0 * (1.0 - z[1]))
-		serve_meter.add_child(r)
+	var track: = ColorRect.new()
+	track.color = Color("#334260")
+	track.size = Vector2(10, 180)
+	serve_meter.add_child(track)
+	var max_zone: = ColorRect.new()
+	max_zone.color = Color("#256238")
+	max_zone.size = Vector2(10, 180.0 * (1.0 - MatchView.SERVE_PERFECT_Q))
+	serve_meter.add_child(max_zone)
 	serve_fill = ColorRect.new()
 	serve_fill.color = Color(1, 1, 1, 0.25)
 	serve_fill.size = Vector2(10, 0)
@@ -286,13 +322,24 @@ func _ready() -> void :
 	serve_needle.position = Vector2(-2, -1)
 	serve_meter.add_child(serve_needle)
 	mlab = Label.new()
-	mlab.text = "SAQUE"
-	mlab.position = Vector2(-8, -26)
-	mlab.add_theme_font_size_override("font_size", 11)
+	mlab.text = "POTENCIA"
+	mlab.position = Vector2(-124, -25)
+	mlab.size.x = 134
+	mlab.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	mlab.add_theme_font_size_override("font_size", 12)
 	mlab.add_theme_color_override("font_color", Color.WHITE)
-	mlab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
-	mlab.add_theme_constant_override("outline_size", 4)
+	mlab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	mlab.add_theme_constant_override("outline_size", 5)
 	serve_meter.add_child(mlab)
+
+	serve_status = Label.new()
+	serve_status.position = Vector2(-124, 188)
+	serve_status.size.x = 134
+	serve_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	serve_status.add_theme_font_size_override("font_size", 15)
+	serve_status.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.95))
+	serve_status.add_theme_constant_override("outline_size", 6)
+	serve_meter.add_child(serve_status)
 
 
 
@@ -452,6 +499,23 @@ func hide_replay() -> void :
 	if replay_tag != null:
 		replay_tag.visible = false
 
+# Panel semitransparente real detrás de un texto del HUD. Va antes que el
+# label en _ready para quedar por debajo en z. Mismo fondo que banner_panel.
+func _make_bg_panel(pos: Vector2, size: Vector2) -> PanelContainer:
+	var pc := PanelContainer.new()
+	pc.position = pos
+	pc.size = size
+	pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.10, 0.13, 0.07, 0.82)
+	sb.set_corner_radius_all(0)
+	sb.set_content_margin_all(0)
+	pc.add_theme_stylebox_override("panel", sb)
+	pc.modulate.a = 0.0
+	pc.visible = false
+	add_child(pc)
+	return pc
+
 func show_banner(txt: String, sub: String, color: Color, big: = false) -> void :
 	if timing_panel != null:
 		timing_panel.visible = false
@@ -462,6 +526,8 @@ func show_banner(txt: String, sub: String, color: Color, big: = false) -> void :
 	banner_sub.text = sub
 	banner.modulate.a = 1.0
 	banner_sub.modulate.a = 1.0
+	if banner_panel != null:
+		banner_panel.modulate.a = 1.0
 
 func hide_popups() -> void :
 	for p in popup_pool:
@@ -471,17 +537,24 @@ func hide_popups() -> void :
 func hide_banner() -> void :
 	banner.modulate.a = 0.0
 	banner_sub.modulate.a = 0.0
+	if banner_panel != null:
+		banner_panel.modulate.a = 0.0
 
 func set_hint(t: String) -> void :
+	if hint == null:
+		return
 	hint.text = t
 	hint.visible = t != ""
+	if hint_panel != null:
+		hint_panel.visible = t != ""
 
 func use_touch_layout() -> void:
 	# Leave the thumb zones free; the desktop score stays bottom-left.
 	score_panel.position = Vector2(22, 112)
 	rs_panel.position = Vector2(1000, 145)
-	hint.position = Vector2(205, 15)
-	hint.size.x = 840
+	if hint_panel != null:
+		hint_panel.position = Vector2(205, 15)
+		hint_panel.size = Vector2(840, 34)
 	hint.add_theme_font_size_override("font_size", 20)
 
 func show_timing(txt: String, col: Color = Color("#ffce98"), dur: float = 0.85) -> void:
@@ -522,6 +595,9 @@ func popup_side(txt: String, color: Color) -> void :
 	side_popup.add_theme_color_override("font_color", color)
 	side_popup.visible = true
 	side_popup.modulate.a = 1.0
+	if side_popup_panel != null:
+		side_popup_panel.visible = true
+		side_popup_panel.modulate.a = 1.0
 	side_popup_t = 1.15
 
 func popup_big(txt: String, color: Color) -> void :
@@ -529,6 +605,17 @@ func popup_big(txt: String, color: Color) -> void :
 	big_popup.add_theme_color_override("font_color", color)
 	big_popup.visible = true
 	big_popup.modulate.a = 1.0
+	if big_popup_panel != null:
+		# Panel ajustado al ancho del texto: franja completa taparía el
+		# banner_sub cuando coinciden ("¡BREAK!" + banner de "JUEGO").
+		var fnt := big_popup.get_theme_font("font")
+		var w: float = 400.0
+		if fnt != null:
+			w = fnt.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 34).x
+		big_popup_panel.position = Vector2(640.0 - w * 0.5 - 16.0, 124)
+		big_popup_panel.size = Vector2(w + 32.0, 76)
+		big_popup_panel.visible = true
+		big_popup_panel.modulate.a = 1.0
 	big_popup_t = 1.15
 
 func popup_callout(txt: String, color: Color) -> void :
@@ -537,10 +624,15 @@ func popup_callout(txt: String, color: Color) -> void :
 	if side_popup != null:
 		side_popup.visible = false
 		side_popup_t = 0.0
+	if side_popup_panel != null:
+		side_popup_panel.visible = false
 	callout.text = txt
 	callout.add_theme_color_override("font_color", color)
 	callout.visible = true
 	callout.modulate.a = 1.0
+	if callout_panel != null:
+		callout_panel.visible = true
+		callout_panel.modulate.a = 1.0
 	callout_t = 1.05
 
 func popup(txt: String, wp: Vector3, color: Color) -> void :
@@ -557,11 +649,7 @@ func popup(txt: String, wp: Vector3, color: Color) -> void :
 
 var mlab: Label
 
-func set_meter_label(t: String) -> void :
-	if mlab != null:
-		mlab.text = t
-
-func serve_meter_update(p: float) -> void :
+func serve_meter_update(p: float, contact: bool, tossing: bool) -> void :
 	if serve_meter == null:
 		return
 	serve_meter.visible = true
@@ -569,8 +657,12 @@ func serve_meter_update(p: float) -> void :
 	serve_fill.size.y = 180.0 * p
 	serve_fill.position.y = 180.0 * (1.0 - p)
 	serve_needle.position.y = 180.0 * (1.0 - p) - 1.0
-
-	serve_needle.color = Color("#49d96b") if p >= 0.88 else (Color("#ffd23f") if p > 0.45 else Color("#ff6b6b"))
+	var perfect: bool = contact and p >= MatchView.SERVE_PERFECT_Q
+	var col: Color = Color("#71ef96") if perfect else (Color("#ffd35c") if contact else Color("#c3cee3"))
+	serve_needle.color = col
+	serve_fill.color = Color(col, 0.5)
+	serve_status.text = "MAX" if perfect else ("¡GOLPEA!" if contact else ("ESPERA" if tossing else "LANZA"))
+	serve_status.add_theme_color_override("font_color", col)
 
 func serve_meter_hide() -> void :
 	if serve_meter != null:
@@ -598,11 +690,12 @@ func hide_speed() -> void :
 func hide_play_feedback() -> void :
 	hide_popups()
 	serve_meter_hide()
-	if hint != null:
-		hint.visible = false
+	set_hint("")
 	if callout != null:
 		callout.visible = false
 		callout_t = 0.0
+	if callout_panel != null:
+		callout_panel.visible = false
 
 
 static func glow_alpha(level: int, t: float) -> float:
@@ -685,8 +778,12 @@ func _process(dt: float) -> void :
 		side_popup_t -= dt
 		if side_popup_t <= 0.0:
 			side_popup.visible = false
+			if side_popup_panel != null:
+				side_popup_panel.visible = false
 		elif side_popup_t < 0.5:
 			side_popup.modulate.a = side_popup_t / 0.5
+			if side_popup_panel != null:
+				side_popup_panel.modulate.a = side_popup.modulate.a
 	if speed_t > 0.0:
 		speed_t -= dt
 		if speed_t <= 0.0:
@@ -708,14 +805,22 @@ func _process(dt: float) -> void :
 		big_popup_t -= dt
 		if big_popup_t <= 0.0:
 			big_popup.visible = false
+			if big_popup_panel != null:
+				big_popup_panel.visible = false
 		elif big_popup_t < 0.35:
 			big_popup.modulate.a = big_popup_t / 0.35
+			if big_popup_panel != null:
+				big_popup_panel.modulate.a = big_popup.modulate.a
 	if callout_t > 0.0:
 		callout_t -= dt
 		if callout_t <= 0.0:
 			callout.visible = false
+			if callout_panel != null:
+				callout_panel.visible = false
 		elif callout_t < 0.35:
 			callout.modulate.a = callout_t / 0.35
+			if callout_panel != null:
+				callout_panel.modulate.a = callout.modulate.a
 	for p in popup_pool:
 		if p.active:
 			p.age += dt
