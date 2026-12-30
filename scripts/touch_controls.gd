@@ -33,7 +33,7 @@ func _ready() -> void:
 	add_child(joy_layer)
 	_make_button("GOLPE", "hit", Color(0.95, 0.62, 0.12, 0.65))
 	_make_button("GLOBO", "lob", Color(0.35, 0.55, 0.95, 0.65))
-	_make_button("DEJADA", "drop", Color(0.45, 0.75, 0.45, 0.65))
+	_make_button("DEJ/CORT", "drop", Color(0.45, 0.75, 0.45, 0.65))
 	_make_button("II", "pause", Color(0.35, 0.4, 0.5, 0.7))
 	_make_button("CÁM", "camera", Color(0.35, 0.4, 0.5, 0.7))
 	get_viewport().size_changed.connect(_layout)
