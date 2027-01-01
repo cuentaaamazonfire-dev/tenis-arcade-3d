@@ -12,7 +12,9 @@ func run():
 	# selection/flight is covered separately; the pre-existing far-side human
 	# contact path hardcodes incoming vz<0 and is not a supported gameplay mode.
 	for side in [true]:
-		for gap in [1.5,6.0,9.5]:
+		# Botón DEJADA: cortado (slice) desde el fondo, dejada dentro de la
+		# línea de saque (6.4 m de la red; NZ=11.885, umbral z=5.485).
+		for gap in [1.5,5.4,5.6,6.0,9.5]:
 			for moving in [false,true]:
 				seed(42117);var m=ProbeView.new();m.set_meta("surface","hard");m.setup({"demo":false,"surface":"hard","AIP":h.DIFF_PARAMS[1],"sets_to_win":1});root.add_child(m);m.set_physics_process(false);await process_frame
 				var s=m.sim;var e=s.pl[0];var b=s.ball
@@ -27,7 +29,12 @@ func run():
 					if i==0:Input.action_release("drop")
 					await process_frame
 				Input.action_release("move_right")
-				assert(m.hits.size()==1 and m.hits[0].kind=="drop")
-				print("PASS drop action route side=",side," gap=",gap," moving=",moving," hits=",m.hits.size())
+				var expected="slice" if gap<5.485 else "drop"
+				assert(m.hits.size()==1 and m.hits[0].kind==expected)
+				if expected=="slice":
+					# El cortado sale con efecto atrás y hacia el fondo rival,
+					# no como una dejada flotando desde la línea de fondo.
+					assert(b.spin<-0.5 and b.vz>0.0)
+				print("PASS drop/slice action route side=",side," gap=",gap," moving=",moving," kind=",expected," hits=",m.hits.size())
 				m._amb.stop();m.queue_free();await process_frame
 	h.free();quit()

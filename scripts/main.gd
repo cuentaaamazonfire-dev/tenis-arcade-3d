@@ -95,6 +95,7 @@ func _register_inputs() -> void :
 		"move_right": [{"k": KEY_A}, {"k": KEY_LEFT}, {"ja": 0, "av": 1.0}],
 		"move_up": [{"k": KEY_W}, {"k": KEY_UP}, {"ja": 1, "av": -1.0}], 
 		"move_down": [{"k": KEY_S}, {"k": KEY_DOWN}, {"ja": 1, "av": 1.0}], 
+		"short_drive_modifier": [{"k": KEY_E}, {"jb": JOY_BUTTON_RIGHT_SHOULDER}],
 		"hit": [{"k": KEY_SPACE}, {"k": KEY_J}, {"jb": JOY_BUTTON_A}], 
 		"lob": [{"k": KEY_Z}, {"k": KEY_K}, {"jb": JOY_BUTTON_X}], 
 		"drop": [{"k": KEY_SHIFT}, {"jb": JOY_BUTTON_B}], 
@@ -226,6 +227,12 @@ func _start_match(cfg: Dictionary) -> void :
 	match_view.quit_to_menu.connect(_to_menu)
 	await get_tree().process_frame
 	if DisplayServer.get_name() != "headless":
+		# Esperar al prewarm de efectos/sonidos (máx. 10 fotogramas):
+		# si el velo se oculta antes, el primer punto compila en caliente.
+		var _pw: = 0
+		while not match_view.prewarm_done and _pw < 10:
+			await get_tree().process_frame
+			_pw += 1
 		await RenderingServer.frame_post_draw
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw

@@ -20,6 +20,36 @@ static func _mat(color: Color, rough: float = 0.85) -> StandardMaterial3D:
 	m.roughness = rough
 	return m
 
+# PBR de verdad para metal pintado/cromado (postes, tapas, bases, silla):
+# metallic + roughness baja es lo que recoge el reflejo del cielo y de los
+# focos. Solo en piezas sueltas: merge_static_boxes deja fuera las cajas
+# con metallic, asi que las cajas comparten _mat con metallic_specular.
+static func _metal(color: Color, rough: float = 0.35, metallic: float = 0.85) -> StandardMaterial3D:
+	var m: = StandardMaterial3D.new()
+	m.albedo_color = color
+	m.metallic = metallic
+	m.roughness = rough
+	m.metallic_specular = 0.9
+	return m
+
+# Numeros a ajustar si jugando se pasa o se queda corto.
+const PBR_CLEARCOAT_HARD: = 0.38 # barniz de la resina dura en Alta
+const PBR_SPECULAR_HARD: = 0.62 # brillo ancho de focos/sol en la dura
+const PBR_PROBE_INTENSITY: = 0.75 # sonda de reflejos (solo Alta)
+const PBR_CONE_ALPHA: = 0.014 # cono de luz falso de noche (no volumetrico real)
+const PBR_GLOW_NIGHT: = 0.65 # brillo de focos de noche en Media/Alta
+
+static func _rail_mat(q: int) -> StandardMaterial3D:
+	var m: = _mat(Color("#8b99ae"), 0.32 if q >= 1 else 0.85)
+	m.metallic_specular = 0.95 if q >= 1 else 0.5
+	return m
+
+static func _board_mat(color: Color, q: int) -> StandardMaterial3D:
+	# Vinilo de las vallas publicitarias: mate pero con brillo de foco.
+	var m: = _mat(color, 0.48 if q >= 1 else 0.85)
+	m.metallic_specular = 0.55 if q >= 1 else 0.5
+	return m
+
 static func _box(sx: float, sy: float, sz: float, mat: Material) -> MeshInstance3D:
 	var mi: = MeshInstance3D.new()
 	var bm: = BoxMesh.new()
@@ -266,6 +296,16 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	ground_mat.albedo_texture = TexGen.ground_texture(surface, tod == 1)
 	ground_mat.uv1_scale = Vector3(4, 4, 4)
 	ground_mat.roughness = 0.95
+	if q >= 1:
+		# El suelo de alrededor tambien es PBR: mismo normal/roughness de la
+		# superficie, para que el sol/focos no lo dejen plano junto a la pista.
+		var gmaps: = TexGen.surface_maps(surface)
+		ground_mat.normal_enabled = true
+		ground_mat.normal_texture = gmaps[0]
+		ground_mat.normal_scale = 0.35
+		ground_mat.roughness_texture = gmaps[1]
+		ground_mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE
+		ground_mat.metallic_specular = 0.22
 	ground_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	var ground: = MeshInstance3D.new()
 	var gp: = PlaneMesh.new()
@@ -279,17 +319,19 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	var court_len: = L + 7.6
 	var court_mat: = StandardMaterial3D.new()
 	court_mat.albedo_texture = TexGen.court_texture(surface, tod == 1)
-	court_mat.roughness = 0.90 if surface == "hard" else 1.0
-	court_mat.metallic_specular = 0.16 if surface == "hard" else 0.06
-	if surface == "hard":
-		# Resina acrílica: un reflejo ancho y suave de los focos, sin espejo.
+	court_mat.roughness = (0.82 if q >= 1 else 0.90) if surface == "hard" else (0.96 if surface == "grass" else 1.0)
+	court_mat.metallic = 0.0
+	court_mat.metallic_specular = (PBR_SPECULAR_HARD if q >= 1 else 0.16) if surface == "hard" else (0.20 if surface == "grass" else 0.12)
+	if surface == "hard" and q >= 1:
+		# Resina acrilica: barniz PBR (clearcoat) que devuelve un reflejo
+		# ancho de los focos de noche y del cielo de dia, sin efecto espejo.
 		court_mat.clearcoat_enabled = true
-		court_mat.clearcoat = 0.09
-		court_mat.clearcoat_roughness = 0.55
+		court_mat.clearcoat = PBR_CLEARCOAT_HARD if q >= 2 else 0.22
+		court_mat.clearcoat_roughness = 0.32 if q >= 2 else 0.45
 	var maps: = TexGen.surface_maps(surface)
 	court_mat.normal_enabled = true
 	court_mat.normal_texture = maps[0]
-	court_mat.normal_scale = 0.4 if surface == "clay" else (0.22 if surface == "hard" else 0.45)
+	court_mat.normal_scale = (0.68 if surface == "clay" else (0.40 if surface == "hard" else 0.72)) if q >= 1 else (0.4 if surface == "clay" else (0.22 if surface == "hard" else 0.45))
 	court_mat.roughness_texture = maps[1]
 	court_mat.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE
 	court_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
@@ -304,7 +346,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 
 
 
-	var post_mat: = _mat(Color("#202634"))
+	var post_mat: = _metal(Color("#2a3242"), 0.38, 0.85) if q >= 1 else _mat(Color("#202634"))
 	for xp in [-6.4, 6.4]:
 
 		var post: = MeshInstance3D.new()
@@ -321,14 +363,19 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		capm.top_radius = 0.085
 		capm.bottom_radius = 0.085
 		capm.height = 0.03
-		capm.material = _mat(Color("#e8e8e8"))
+		capm.material = _metal(Color("#d7dde6"), 0.28, 0.9) if q >= 1 else _mat(Color("#e8e8e8"))
 		cap.mesh = capm
 		cap.position = Vector3(xp, 1.085, NZ)
 		root.add_child(cap)
 	var net_mat: = StandardMaterial3D.new()
 	net_mat.albedo_texture = TexGen.net_texture()
 	net_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	net_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	if q >= 1:
+		# La red deja de ser un dibujo sin luz: cuerda PBR que coge el foco.
+		net_mat.roughness = 0.55
+		net_mat.metallic_specular = 0.6
+	else:
+		net_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	net_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var st: = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -358,7 +405,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	var strap: = _box(0.075, 0.92, 0.04, strap_mat)
 	strap.position = Vector3(0, 0.46, NZ)
 	root.add_child(strap)
-	var base_mat: = _mat(Color("#262c3a"))
+	var base_mat: = _metal(Color("#333c4e"), 0.42, 0.8) if q >= 1 else _mat(Color("#262c3a"))
 	for xp in [-6.4, 6.4]:
 		var pb: = MeshInstance3D.new()
 		var pbm: = CylinderMesh.new()
@@ -369,7 +416,8 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		pb.mesh = pbm
 		pb.position = Vector3(xp, 0.095, NZ)
 		root.add_child(pb)
-	var cable_mat: = _mat(Color("#f6f6f6"))
+	var cable_mat: = _mat(Color("#f6f6f6"), 0.35)
+	cable_mat.metallic_specular = 0.85
 	var cn: = 24
 	for ci in cn:
 		var x0: = -6.4 + 12.8 * float(ci) / cn
@@ -442,7 +490,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	var i: = 0
 	var x: = -18.3
 	while x < 18.4:
-		var board: = _box(6.0, 1.05, 0.12, _mat(ad_cols[i % ad_cols.size()]))
+		var board: = _box(6.0, 1.05, 0.12, _board_mat(ad_cols[i % ad_cols.size()], q))
 		board.position = Vector3(x + 3.0, 0.525, wall_z)
 		root.add_child(board)
 		var lbl: = Label3D.new()
@@ -484,7 +532,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		var ledge: = _box(44, 0.22, 0.75, stand_dark)
 		ledge.position = Vector3(0, ty, wall_z + 7.0)
 		root.add_child(ledge)
-		var rail: = _box(44, 0.05, 0.05, _mat(Color("#6f7d92")))
+		var rail: = _box(44, 0.05, 0.05, _rail_mat(q))
 		rail.position = Vector3(0, ty + 0.58, wall_z + 6.68)
 		root.add_child(rail)
 	var far_roof: = _box(46, 0.4, 7.0, stand_dark)
@@ -499,7 +547,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	var mid_walk: = _box(43.5, 0.7, 2.0, walkway_mat)
 	mid_walk.position = Vector3(0, 6.25, wall_z + 6.6)
 	root.add_child(mid_walk)
-	var mid_rail: = _box(43.5, 0.05, 0.05, _mat(Color("#6f7d92")))
+	var mid_rail: = _box(43.5, 0.05, 0.05, _rail_mat(q))
 	mid_rail.position = Vector3(0, 6.7, wall_z + 5.55)
 	root.add_child(mid_rail)
 	var mid_ribbon: = _box(43.5, 0.06, 0.07, ribbon_mat)
@@ -523,7 +571,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	# Near end is a courtside advertising barrier with open stepped seating behind it.
 	for ni in 8:
 		var nx: float = -15.4 + ni * 4.4
-		var near_board: = _box(4.2, 1.0, 0.12, _mat(ad_cols[ni]))
+		var near_board: = _box(4.2, 1.0, 0.12, _board_mat(ad_cols[ni], q))
 		near_board.position = Vector3(nx, 0.5, -8.8)
 		root.add_child(near_board)
 		var near_label: = Label3D.new()
@@ -582,7 +630,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 			var ledge: = _box(0.75, 0.22, 34.0, stand_dark)
 			ledge.position = Vector3(sx - signf(sx) * 3.85, ty, L / 2.0)
 			root.add_child(ledge)
-			var rail: = _box(0.05, 0.05, 34.0, _mat(Color("#6f7d92")))
+			var rail: = _box(0.05, 0.05, 34.0, _rail_mat(q))
 			rail.position = Vector3(sx - signf(sx) * 4.1, ty + 0.58, L / 2.0)
 			root.add_child(rail)
 		var side_roof: = _box(7.0, 0.4, 36.0, stand_dark)
@@ -593,7 +641,8 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		root.add_child(side_plinth)
 
 
-	var tower_mat: = _mat(Color("#1a2030"))
+	var tower_mat: = _mat(Color("#232b3a"), 0.45)
+	tower_mat.metallic_specular = 0.75
 	var lamp_mat: = StandardMaterial3D.new()
 	lamp_mat.albedo_color = Color("#fff6d8")
 	lamp_mat.emission_enabled = true
@@ -620,17 +669,21 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 
 
 
-	if tod == 1:
+	if tod == 1 or tod == 2:
+		# Luz "volumetrica" honesta: Compatibility NO tiene niebla
+		# volumetrica real (es de Forward+), asi que el haz es un cono
+		# aditivo translucido + halo, como ya habia de noche, ahora con
+		# nucleo interior en Alta y tambien al atardecer, mas debil.
 		var cell_mat: = StandardMaterial3D.new()
 		cell_mat.albedo_color = Color("#fffbe8")
 		cell_mat.emission_enabled = true
 		cell_mat.emission = Color("#fffbe8")
-		cell_mat.emission_energy_multiplier = 1.5
+		cell_mat.emission_energy_multiplier = 2.2 if tod == 1 else 1.2
 		var cone_mat: = StandardMaterial3D.new()
-		cone_mat.albedo_color = Color(1.0, 0.97, 0.85, 0.012)
+		cone_mat.albedo_color = Color(1.0, 0.97, 0.85, PBR_CONE_ALPHA if tod == 1 else PBR_CONE_ALPHA * 0.30)
 		cone_mat.emission_enabled = true
 		cone_mat.emission = Color(1.0, 0.97, 0.85)
-		cone_mat.emission_energy_multiplier = 0.02
+		cone_mat.emission_energy_multiplier = 0.035 if tod == 1 else 0.015
 		cone_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		cone_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		cone_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -639,7 +692,7 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		for tx in [-12.0, 12.0]:
 			for tz in [-4.0, L + 4.0]:
 				var zface: float = 0.17 if tz < NZ else -0.17
-				for gx in 5:
+				for gx in (5 if tod == 1 else 0):
 					for gy in 4:
 						var cell: = _box(0.56, 0.4, 0.07, cell_mat)
 						cell.set_meta("flood", "cell")
@@ -658,14 +711,29 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 				cone.position = (from + to) * 0.5
 				cone.look_at_from_position((from + to) * 0.5, to, Vector3.UP)
 				cone.rotate_object_local(Vector3.RIGHT, PI / 2.0)
+				cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				root.add_child(cone)
+				if q >= 2:
+					var core: = MeshInstance3D.new()
+					core.set_meta("flood", "cone_core")
+					var ccm: = CylinderMesh.new()
+					ccm.top_radius = 0.35
+					ccm.bottom_radius = 2.2
+					ccm.height = from.distance_to(to)
+					ccm.material = cone_mat
+					core.mesh = ccm
+					core.position = (from + to) * 0.5
+					core.look_at_from_position((from + to) * 0.5, to, Vector3.UP)
+					core.rotate_object_local(Vector3.RIGHT, PI / 2.0)
+					core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					root.add_child(core)
 				var halo: = Sprite3D.new()
 				halo.texture = glow_tex
 				halo.pixel_size = 0.06
 				halo.position = Vector3(tx, 11.0, tz)
 				halo.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 				halo.no_depth_test = true
-				halo.modulate = Color(1.0, 0.97, 0.86, 0.4)
+				halo.modulate = Color(1.0, 0.97, 0.86, 0.55 if tod == 1 else 0.3)
 				halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				root.add_child(halo)
 
@@ -696,6 +764,9 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 		# direccional; así no quema el encuadre habitual de partido.
 		e.sky_rotation = Vector3(0.0, PI / 2.0, 0.0)
 	e.background_mode = Environment.BG_SKY
+	# Reflejos del cielo en todo material PBR (Compatibility no tiene SSR;
+	# el reflejo viene del cielo/sonda y del specular de cada luz).
+	e.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	if tod == 1:
 		# Noche de verdad: ambiente bajo para que las gradas caigan en penumbra
 		# y los focos de pista sean los que manden. Antes el ambiente a 1.25
@@ -709,29 +780,53 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	# ACES mantiene los focos y las líneas blancas sin quemar los colores.
 	e.tonemap_mode = Environment.TONE_MAPPER_ACES
 	e.tonemap_exposure = (1.02 if tod == 0 else (1.10 if tod == 2 else 1.12))
-	e.glow_enabled = q >= 2
+	# Brillo de luces: glow de noche tambien en Media (es donde se nota,
+	# en los focos); de dia/atardecer solo en Alta. Baja sin glow, intacta.
+	e.glow_enabled = q >= 2 or (q >= 1 and tod == 1)
 	e.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	e.set("glow_levels/1", 0.6)
+	e.set("glow_levels/2", 0.8)
+	e.set("glow_levels/3", 0.5)
+	# Correccion de color por superficie y hora sobre ACES: la tierra pide
+	# saturacion calida, la hierba verde vivo, la dura contraste limpio y
+	# la noche deja de desaturar tanto como antes.
+	e.adjustment_enabled = true
 	if tod == 1:
-		e.glow_intensity = 0.42
-		e.glow_bloom = 0.06
-		e.glow_hdr_threshold = 0.82
-		e.adjustment_enabled = true
+		e.glow_intensity = PBR_GLOW_NIGHT
+		e.glow_bloom = 0.12
+		e.glow_hdr_threshold = 0.75
 		e.adjustment_brightness = 1.02
-		e.adjustment_contrast = 1.08
-		e.adjustment_saturation = 0.92
+		e.adjustment_contrast = 1.10
+		e.adjustment_saturation = 0.98
 		e.fog_enabled = true
 		e.fog_light_color = Color("#0a1530")
 		e.fog_light_energy = 0.55
-		e.fog_density = 0.0018
+		e.fog_density = 0.0026
 		e.fog_sky_affect = 0.0
+	elif tod == 2:
+		e.glow_intensity = 0.22
+		e.glow_bloom = 0.06
+		e.glow_hdr_threshold = 0.95
+		e.adjustment_brightness = 1.0
+		e.adjustment_contrast = 1.07
+		e.adjustment_saturation = 1.14
+		e.fog_enabled = q >= 1
+		e.fog_light_color = Color("#e8a06a")
+		e.fog_light_energy = 0.7
+		e.fog_density = 0.0012
+		e.fog_sky_affect = 0.25
 	else:
-		e.glow_intensity = 0.18
-		e.glow_bloom = 0.02
-		e.glow_hdr_threshold = 1.15
-		e.adjustment_enabled = true
-		e.adjustment_brightness = 1.02
-		e.adjustment_contrast = 1.05
-		e.adjustment_saturation = 1.04
+		e.glow_intensity = 0.26
+		e.glow_bloom = 0.04
+		e.glow_hdr_threshold = 1.05
+		e.adjustment_brightness = 1.01
+		e.adjustment_contrast = 1.08 if surface == "hard" else 1.06
+		e.adjustment_saturation = 1.12 if surface == "grass" else (1.10 if surface == "clay" else 1.08)
+		e.fog_enabled = q >= 1
+		e.fog_light_color = Color("#bcd3e8")
+		e.fog_light_energy = 0.6
+		e.fog_density = 0.0011
+		e.fog_sky_affect = 0.3
 	# Oclusión ambiental: pies, red y objetos dejan de parecer flotando.
 	# En Media ya no compensa: es un pase a pantalla completa y la escena
 	# queda asentada por las sombras falsas. Solo Alta lo mantiene.
@@ -744,6 +839,20 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 	e.ssao_sharpness = 0.98
 	env.environment = e
 	root.add_child(env)
+	if q >= 2:
+		# Sonda de reflejos de la pista (Compatibility la soporta, 2 por
+		# malla): captura una vez el estadio y lo devuelve en postes, red,
+		# vallas y el barniz de la dura. Sin sombras y sin actualizarse.
+		var probe: = ReflectionProbe.new()
+		probe.name = "CourtReflectionProbe"
+		probe.position = Vector3(0, 3.5, NZ)
+		probe.size = Vector3(34, 16, 46)
+		probe.origin_offset = Vector3(0, 0, 0)
+		probe.intensity = PBR_PROBE_INTENSITY
+		probe.box_projection = true
+		probe.enable_shadows = false
+		probe.update_mode = ReflectionProbe.UPDATE_ONCE
+		root.add_child(probe)
 
 	var sun: = DirectionalLight3D.new()
 	sun.rotation_degrees = (Vector3(-32, 315, 0) if surface == "clay" else Vector3(-52, 168, 0)) if tod != 2 else Vector3(-24, 148, 0)
@@ -782,7 +891,8 @@ static func build(surface: String, day_v = false, quality: int = 2) -> Node3D:
 				root.add_child(spot)
 
 
-	var staff_frame: = _mat(Color("#cfd5dd"))
+	var staff_frame: = _mat(Color("#cfd5dd"), 0.35)
+	staff_frame.metallic_specular = 0.85
 	var white: = _mat(Color("#e8e8e8"))
 
 	var chair: = Node3D.new()
@@ -964,4 +1074,4 @@ static func flood_cells(tod: int) -> int:
 	return 48 if tod == 1 else 0
 
 static func flood_cones(tod: int) -> int:
-	return 4 if tod == 1 else 0
+	return 4 if tod == 1 or tod == 2 else 0
